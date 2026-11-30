@@ -36,17 +36,27 @@ cargo run -p emu-cli -- run-bin tests/asm/build/calls.bin --trace
 ## Status
 
 - [x] Fase 0: workspace, CI (fmt, clippy, test, comparação com qemu)
-- [ ] Fase 1: CPU AArch64 (em andamento)
-  - [x] Estado: X0–X30, SP, PC, NZCV, V0–V31 (V ainda sem instruções)
-  - [x] Decoder por tabela máscara/padrão, com teste de que não há sobreposição entre entradas
-  - [x] `MOVZ`
-  - [x] `ADD`/`ADDS`/`SUB`/`SUBS` (imediato e registrador com shift; `CMP`/`CMN` como aliases)
-  - [x] `B`, `BL`, `BR`, `BLR`, `RET`
-  - [x] `LDR`/`STR` (B/H/W/X): offset sem sinal, `LDUR`/`STUR`, pré/pós-índice, literal
-  - [x] `SVC` (trap para o chamador)
-  - [ ] Lógicas (`AND`/`ORR`/`EOR`, imediato bitmask), `MOVK`/`MOVN`, `B.cond`, `CBZ`/`CBNZ`,
-        `LDP`/`STP`, `ADR`/`ADRP`, `MUL`/`DIV`, extended register, FP/SIMD
-  - [ ] Critério de pronto: fibonacci impresso via syscall fake
+- [x] Fase 1: CPU AArch64, parte inteira. **Critério de pronto atingido:** `tests/asm/fib.s`
+      (assembly) e `tests/asm/fib_c.c` (C com `clang -O2`) calculam Fibonacci e imprimem via
+      syscall fake, com saída idêntica à do `qemu-aarch64`. O `fib.s` também roda dentro do `cargo test`.
+  - [x] Estado: X0–X30, SP, PC, NZCV, V0–V31
+  - [x] Decoder por tabela máscara/padrão, com teste de que nenhuma entrada se sobrepõe a outra
+  - [x] Move wide: `MOVZ`, `MOVN`, `MOVK`
+  - [x] Aritmética: `ADD`/`ADDS`/`SUB`/`SUBS` (imediato, shifted e extended register)
+  - [x] Lógicas: `AND`/`ORR`/`EOR`/`BIC`/`ORN`/`EON`/`ANDS`/`BICS` (registrador e imediato bitmask)
+  - [x] Shifts e bitfield: `SBFM`/`BFM`/`UBFM` (e os aliases `LSL`/`LSR`/`ASR`/`UBFX`/`SBFX`/`BFI`/`UXT*`/`SXT*`),
+        `EXTR`/`ROR`, `LSLV`/`LSRV`/`ASRV`/`RORV`
+  - [x] Desvios: `B`, `BL`, `BR`, `BLR`, `RET`, `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`
+  - [x] Condicionais: `CSEL`/`CSINC`/`CSINV`/`CSNEG` (e `CSET`/`CINC`/`CNEG`), `CCMP`/`CCMN`
+  - [x] Load/store: `LDR`/`STR` B/H/W/X, `LDRSB`/`LDRSH`/`LDRSW`; offset imediato, `LDUR`/`STUR`,
+        pré/pós-índice, literal e offset em registrador; `LDP`/`STP`/`LDPSW`; `PRFM` como NOP
+  - [x] `ADR`/`ADRP`
+  - [x] `MUL`/`MADD`/`MSUB`, `SMULL`/`UMULL`/`*MADDL`/`*MSUBL`, `SMULH`/`UMULH`, `UDIV`/`SDIV`
+  - [x] `SVC` (trap para o chamador) e hints (`NOP`, `YIELD`, BTI/PAC) como NOP
+  - [ ] FP/SIMD básico (V0–V31 existem, mas nenhuma instrução os usa)
+  - [ ] Faltam para homebrew de verdade (Fases 3–4): `MRS`/`MSR` (`TPIDRRO_EL0` para TLS, `CNTVCT_EL0`),
+        exclusivos `LDXR`/`STXR`/`LDAXR`/`STLXR` (mutex), barreiras (`DMB`/`DSB`/`ISB`), `CLZ`/`RBIT`/`REV`,
+        `ADC`/`SBC`, `LDTR`/`STTR`
 
 ## O que aprendi até aqui (Fase 1)
 
@@ -64,8 +74,17 @@ cargo run -p emu-cli -- run-bin tests/asm/build/calls.bin --trace
   instrução poder ser reexecutada depois de um fault.
 - **`SVC`** retorna com o PC já na instrução seguinte (o "preferred return address"), então o
   kernel HLE só trata a chamada e continua.
-- `mov x0, x19` é na verdade `ORR x0, xzr, x19`. Os programas de teste usam `add x0, x19, #0`
-  até `ORR` existir.
+- **Aliases escondem a codificação real.** `mov x0, x19` é `ORR x0, xzr, x19`; `mov x0, sp` é
+  `ADD x0, sp, #0`; `lsl`/`lsr`/`asr` com imediato são `UBFM`/`SBFM`; `cset` é `CSINC` com a condição
+  invertida; `cmp` é `SUBS` com destino `XZR`. Implementar a instrução base cobre vários mnemônicos.
+- **O imediato das lógicas não é um número comum.** É um padrão de 2, 4, ..., 64 bits com uma faixa de
+  bits 1, rotacionado e repetido (`DecodeBitMasks`). Por isso `and x0, x1, #3` existe e `and x0, x1, #5`
+  não existe. O mesmo `DecodeBitMasks` gera as máscaras do bitfield.
+- **Dividir por zero não gera exceção no AArch64**: o resultado é 0. `INT_MIN / -1` dá `INT_MIN`.
+- **O compilador não usa `UDIV` para dividir por constante.** O `x / 10` vira `UMULH` por um número
+  mágico seguido de shift, então `UMULH` é essencial mesmo em código simples.
+- **Instruções com mais de um acesso à memória** (`LDP`) leem tudo antes de escrever qualquer
+  registrador, para um fault no segundo acesso não deixar o estado pela metade.
 
 ### Ainda não implementado / sem documentação consultada
 
