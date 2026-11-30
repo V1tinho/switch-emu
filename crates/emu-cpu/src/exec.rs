@@ -4,8 +4,8 @@ use thiserror::Error;
 
 use crate::alu::{add_with_carry, shift, width_mask};
 use crate::bus::{Bus, MemFault};
-use crate::decode::{AddrMode, BranchRegKind, Instr, MoveWideKind, decode};
-use crate::state::Cpu;
+use crate::decode::{AddrMode, BranchRegKind, Instr, LogicOp, MoveWideKind, decode};
+use crate::state::{Cpu, Nzcv};
 
 /// O que aconteceu depois de um passo bem-sucedido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +134,39 @@ impl Cpu {
                     self.set_x_or_sp(rn, val);
                 }
             }
+
+            Instr::LogicalImm {
+                sf,
+                op,
+                rd,
+                rn,
+                imm,
+            } => {
+                let res = self.logical(sf, op, self.x(rn), imm);
+                if op == LogicOp::Ands {
+                    self.set_x(rd, res);
+                } else {
+                    self.set_x_or_sp(rd, res);
+                }
+            }
+
+            Instr::LogicalShifted {
+                sf,
+                op,
+                invert,
+                rd,
+                rn,
+                rm,
+                shift: ty,
+                amount,
+            } => {
+                let mut b = shift(self.x(rm), ty, amount as u32, sf);
+                if invert {
+                    b = !b;
+                }
+                let res = self.logical(sf, op, self.x(rn), b);
+                self.set_x(rd, res);
+            }
         }
 
         self.pc = next_pc;
@@ -157,6 +190,25 @@ impl Cpu {
             }
             AddrMode::Literal { offset } => (self.pc.wrapping_add_signed(offset), None),
         }
+    }
+
+    /// Núcleo comum das lógicas; ANDS define N/Z e zera C/V.
+    fn logical(&mut self, sf: bool, op: LogicOp, a: u64, b: u64) -> u64 {
+        let res = match op {
+            LogicOp::And | LogicOp::Ands => a & b,
+            LogicOp::Orr => a | b,
+            LogicOp::Eor => a ^ b,
+        } & width_mask(sf);
+        if op == LogicOp::Ands {
+            let top = if sf { 63 } else { 31 };
+            self.nzcv = Nzcv {
+                n: (res >> top) & 1 != 0,
+                z: res == 0,
+                c: false,
+                v: false,
+            };
+        }
+        res
     }
 
     /// Núcleo comum de ADD/SUB: resultado já truncado para a largura e

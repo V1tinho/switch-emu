@@ -7,7 +7,7 @@
 //!
 //! Os padrões vêm do ARM ARM (DDI 0487), capítulo C4 "A64 Instruction Set Encoding".
 
-use crate::alu::ShiftType;
+use crate::alu::{ShiftType, decode_bit_masks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instr {
@@ -53,6 +53,26 @@ pub enum Instr {
         rt: u8,
         addr: AddrMode,
     },
+    /// AND/ORR/EOR/ANDS (imediato bitmask). Rd=31 é SP, exceto em ANDS (ZR).
+    LogicalImm {
+        sf: bool,
+        op: LogicOp,
+        rd: u8,
+        rn: u8,
+        imm: u64,
+    },
+    /// AND/BIC/ORR/ORN/EOR/EON/ANDS/BICS (registrador com shift).
+    /// `invert` = N, nega o operando já deslocado (BIC/ORN/EON/BICS).
+    LogicalShifted {
+        sf: bool,
+        op: LogicOp,
+        invert: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +106,27 @@ pub enum AddrMode {
     PostIndex { rn: u8, imm: i64 },
     /// `label`: relativo ao PC da instrução (imm19 * 4).
     Literal { offset: i64 },
+}
+
+/// Operação lógica (campo `opc`, bits 30..29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicOp {
+    And,
+    Orr,
+    Eor,
+    /// AND que também define N e Z (C = V = 0). TST é `ANDS ZR, ...`.
+    Ands,
+}
+
+impl LogicOp {
+    fn from_bits(b: u32) -> Self {
+        match b & 3 {
+            0 => Self::And,
+            1 => Self::Orr,
+            2 => Self::Eor,
+            _ => Self::Ands,
+        }
+    }
 }
 
 /// Uma entrada da tabela de decodificação.
@@ -225,6 +266,20 @@ pub static TABLE: &[Entry] = &[
         name: "LDR (literal)",
         decode: dec_ldr_literal,
     },
+    // C4.1.92 Logical (immediate): sf opc 100100 N immr imms Rn Rd
+    Entry {
+        mask: 0x1F80_0000,
+        pattern: 0x1200_0000,
+        name: "AND/ORR/EOR/ANDS (imm)",
+        decode: dec_logical_imm,
+    },
+    // C4.1.95 Logical (shifted register): sf opc 01010 shift N Rm imm6 Rn Rd
+    Entry {
+        mask: 0x1F00_0000,
+        pattern: 0x0A00_0000,
+        name: "AND/ORR/EOR/ANDS... (shifted reg)",
+        decode: dec_logical_shifted,
+    },
 ];
 
 fn dec_move_wide(insn: u32) -> Option<Instr> {
@@ -352,6 +407,40 @@ fn dec_ldr_literal(insn: u32) -> Option<Instr> {
         addr: AddrMode::Literal {
             offset: sign_extend(bits(insn, 5, 19), 19) * 4,
         },
+    })
+}
+
+fn dec_logical_imm(insn: u32) -> Option<Instr> {
+    let sf = bit(insn, 31);
+    let n = bit(insn, 22);
+    if !sf && n {
+        return None;
+    }
+    let (imm, _) = decode_bit_masks(n, bits(insn, 10, 6), bits(insn, 16, 6), true, sf)?;
+    Some(Instr::LogicalImm {
+        sf,
+        op: LogicOp::from_bits(bits(insn, 29, 2)),
+        rd: reg(insn, 0),
+        rn: reg(insn, 5),
+        imm,
+    })
+}
+
+fn dec_logical_shifted(insn: u32) -> Option<Instr> {
+    let sf = bit(insn, 31);
+    let amount = bits(insn, 10, 6);
+    if !sf && amount >= 32 {
+        return None;
+    }
+    Some(Instr::LogicalShifted {
+        sf,
+        op: LogicOp::from_bits(bits(insn, 29, 2)),
+        invert: bit(insn, 21),
+        rd: reg(insn, 0),
+        rn: reg(insn, 5),
+        rm: reg(insn, 16),
+        shift: ShiftType::from_bits(bits(insn, 22, 2)),
+        amount: amount as u8,
     })
 }
 
@@ -645,6 +734,39 @@ mod tests {
         assert_eq!(decode(0xD400_04E1), Some(Instr::Svc { imm: 0x27 }));
         // hvc #0 não é SVC
         assert_eq!(decode(0xD400_0002), None);
+    }
+
+    #[test]
+    fn logical() {
+        // and x0, x1, #0xff
+        assert_eq!(
+            decode(0x9240_1C20),
+            Some(Instr::LogicalImm {
+                sf: true,
+                op: LogicOp::And,
+                rd: 0,
+                rn: 1,
+                imm: 0xFF
+            })
+        );
+        // bic x0, x1, x2, lsl #8
+        assert_eq!(
+            decode(0x8A22_2020),
+            Some(Instr::LogicalShifted {
+                sf: true,
+                op: LogicOp::And,
+                invert: true,
+                rd: 0,
+                rn: 1,
+                rm: 2,
+                shift: ShiftType::Lsl,
+                amount: 8
+            })
+        );
+        // N=1 em 32 bits (and w0, w1, #imm) é reservado
+        assert_eq!(decode(0x1240_1C20), None);
+        // imms todo 1 é reservado
+        assert_eq!(decode(0x9240_FC20), None);
     }
 
     #[test]

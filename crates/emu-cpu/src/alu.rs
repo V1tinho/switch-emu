@@ -79,6 +79,58 @@ pub fn add_with_carry(x: u64, y: u64, carry_in: bool, is64: bool) -> (u64, Nzcv)
     }
 }
 
+/// `Ones(n)`: n bits 1 menos significativos (n ≤ 64).
+#[inline]
+pub fn ones(n: u32) -> u64 {
+    if n >= 64 { u64::MAX } else { (1u64 << n) - 1 }
+}
+
+/// `DecodeBitMasks()` do ARM ARM: decodifica os campos N:immr:imms das
+/// instruções lógicas (imediato) e de bitfield em `(wmask, tmask)`.
+///
+/// O imediato lógico é um padrão de `esize` bits (2, 4, ..., 64) com
+/// `s+1` bits 1 consecutivos, rotacionado `r` vezes e repetido até a largura.
+/// `None` = codificação reservada.
+pub fn decode_bit_masks(
+    n: bool,
+    imms: u32,
+    immr: u32,
+    immediate: bool,
+    is64: bool,
+) -> Option<(u64, u64)> {
+    let combined = ((n as u32) << 6) | (!imms & 0x3F);
+    if combined < 2 {
+        return None; // len < 1
+    }
+    let len = 31 - combined.leading_zeros();
+    let esize = 1u32 << len;
+    if esize > if is64 { 64 } else { 32 } {
+        return None;
+    }
+    let levels = esize - 1;
+    if immediate && (imms & levels) == levels {
+        return None; // todos os bits 1 não é representável
+    }
+    let s = imms & levels;
+    let r = immr & levels;
+    let d = s.wrapping_sub(r) & levels;
+    let emask = ones(esize);
+    let welem = ones(s + 1);
+    let welem = if r == 0 {
+        welem
+    } else {
+        ((welem >> r) | (welem << (esize - r))) & emask
+    };
+    let telem = ones(d + 1);
+    let replicate = |e: u64| {
+        (0..64)
+            .step_by(esize as usize)
+            .fold(0u64, |acc, i| acc | (e << i))
+    };
+    let dmask = ones(if is64 { 64 } else { 32 });
+    Some((replicate(welem) & dmask, replicate(telem) & dmask))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +177,37 @@ mod tests {
         let (r, f) = add_with_carry(0xFFFF_FFFF_FFFF_FFFF, 1, false, false);
         assert_eq!(r, 0);
         assert_eq!(f, nzcv(false, true, true, false));
+    }
+
+    #[test]
+    fn bit_masks_logical_immediates() {
+        // Casos conferidos com llvm-mc (campos N/immr/imms das codificações).
+        let w = |n, immr, imms, is64| decode_bit_masks(n, imms, immr, true, is64).map(|m| m.0);
+        // and x0, x1, #0xff: N=1 immr=0 imms=7
+        assert_eq!(w(true, 0, 7, true), Some(0xFF));
+        // orr w0, wzr, #0x55555555: N=0 immr=0 imms=0b111100
+        assert_eq!(w(false, 0, 0x3C, false), Some(0x5555_5555));
+        // eor x0, x1, #0xfffffffffffffffe: N=1 immr=63 imms=62
+        assert_eq!(w(true, 63, 62, true), Some(0xFFFF_FFFF_FFFF_FFFE));
+        // ands w0, w1, #0x80000000: N=0 immr=1 imms=0
+        assert_eq!(w(false, 1, 0, false), Some(0x8000_0000));
+        // orr x0, x1, #0x0000ffff0000ffff: N=0 immr=0 imms=0b001111
+        assert_eq!(w(false, 0, 0x0F, true), Some(0x0000_FFFF_0000_FFFF));
+        // Reservados: todos 1 dentro do elemento; N=1 em 32 bits
+        assert_eq!(w(true, 0, 63, true), None);
+        assert_eq!(w(true, 0, 7, false), None);
+    }
+
+    #[test]
+    fn bit_masks_bitfield() {
+        // lsr x0, x1, #4 = ubfm x0, x1, #4, #63
+        let (wm, tm) = decode_bit_masks(true, 63, 4, false, true).unwrap();
+        assert_eq!(wm, u64::MAX >> 4 | 0xF << 60);
+        assert_eq!(tm, u64::MAX >> 4);
+        // lsl x0, x1, #4 = ubfm x0, x1, #60, #59
+        let (wm, tm) = decode_bit_masks(true, 59, 60, false, true).unwrap();
+        assert_eq!(wm, u64::MAX << 4);
+        assert_eq!(tm, u64::MAX);
     }
 
     #[test]
