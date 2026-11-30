@@ -34,4 +34,11 @@ podem ser incorporados num projeto GPL-3.0-or-later.
 
 | Arquivo no switch-emu | Origem |
 |---|---|
-| (nenhum ainda) | |
+| `crates/emu-kernel/src/lib.rs` (ArbitrateLock/Unlock, WaitProcessWideKeyAtomic, SignalProcessWideKey) | Eden `src/core/hle/kernel/k_condition_variable.cpp` (GPL-3.0-or-later) |
+| `crates/emu-kernel/src/services/sm.rs` (tabela de comandos e códigos de erro) | Eden `src/core/hle/service/sm/sm.cpp` (GPL-3.0-or-later) |
+| `crates/emu-kernel/src/services/set.rs` | Eden `src/core/hle/service/set/settings_server.cpp`, `settings_types.h` (GPL-3.0-or-later) |
+
+## libnx — ISC
+
+`tests/homebrew/libnx-subset/` contém arquivos da libnx (switchbrew) sem alteração, usados só
+para compilar homebrews de teste. Licença ISC em `tests/homebrew/libnx-subset/LICENSE.md`.

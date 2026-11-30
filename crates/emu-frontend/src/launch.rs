@@ -67,7 +67,7 @@ pub fn run_nro_file(path: &Path, max_steps: u64) -> RunReport {
         success: matches!(stop, Stop::Exited | Stop::Returned { .. }),
         stop: stop.to_string(),
         output: std::mem::take(&mut p.output),
-        instructions: p.cpu.ticks,
+        instructions: p.ticks(),
     }
 }
 

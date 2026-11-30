@@ -52,22 +52,27 @@ fn hello_world_exits_with_output() {
     let mut p = boot(&code, msg.as_bytes());
     assert_eq!(p.run(1000), Stop::Exited);
     assert_eq!(p.output, msg);
-    assert_eq!(p.cpu.x(0), result::SUCCESS);
+    assert_eq!(p.cpu().x(0), result::SUCCESS);
 }
 
 #[test]
 fn entry_registers_follow_homebrew_abi() {
     // `ret` direto: volta ao loader com x0 = ponteiro do contexto.
     let mut p = boot(&[RET], &[]);
-    assert_eq!(p.cpu.x(1), u64::MAX);
-    assert_eq!(p.cpu.sp, MAIN_STACK_TOP);
+    assert_eq!(p.cpu().x(1), u64::MAX);
+    assert_eq!(p.cpu().sp, MAIN_STACK_TOP);
     assert_eq!(p.run(10), Stop::Returned { x0: ENV_ADDR });
-    // Primeira ConfigEntry: MainThreadHandle, obrigatória.
+    // Primeira ConfigEntry: MainThreadHandle, obrigatória, com um handle de verdade
+    // (a libnx o usa como "tag" dos mutexes, então não pode ser pseudo-handle).
     assert_eq!(p.mem.read_uint(ENV_ADDR, 4).unwrap(), 1);
     assert_eq!(p.mem.read_uint(ENV_ADDR + 4, 4).unwrap(), 1);
-    assert_eq!(p.mem.read_uint(ENV_ADDR + 8, 8).unwrap(), CUR_THREAD);
+    let main = p.mem.read_uint(ENV_ADDR + 8, 8).unwrap();
+    assert_eq!(main, p.threads[0].handle as u64);
+    assert_ne!(main, CUR_THREAD as u64);
+    // HosVersion (chave 16).
+    assert_eq!(p.mem.read_uint(ENV_ADDR + 3 * 24, 4).unwrap(), 16);
     // A lista termina com EndOfList (chave 0) apontando para o nome do loader.
-    let end = ENV_ADDR + 3 * 24;
+    let end = ENV_ADDR + 4 * 24;
     assert_eq!(p.mem.read_uint(end, 4).unwrap(), 0);
     let info = p.mem.read_uint(end + 8, 8).unwrap();
     assert_eq!(p.read_c_string(info, 32), "switch-emu");
@@ -87,8 +92,8 @@ fn heap_grows_and_is_usable() {
     let code = [movz(1, 0x20, 16), svc(0x1), STR_X1_X1, LDR_X3_X1, svc(0x7)];
     let mut p = boot(&code, &[]);
     assert_eq!(p.run(100), Stop::Exited);
-    assert_eq!(p.cpu.x(1), HEAP_BASE);
-    assert_eq!(p.cpu.x(3), HEAP_BASE);
+    assert_eq!(p.cpu().x(1), HEAP_BASE);
+    assert_eq!(p.cpu().x(3), HEAP_BASE);
     assert_eq!(p.mem.query(HEAP_BASE).size, 0x20_0000);
     assert_eq!(p.mem.query(HEAP_BASE).state, MemState::Heap);
 }
@@ -97,24 +102,24 @@ fn heap_grows_and_is_usable() {
 fn heap_shrink_and_bad_sizes() {
     let mut p = boot(&[], &[]);
     p.set_heap_size(0x40_0000);
-    assert_eq!(p.cpu.x(0), result::SUCCESS);
+    assert_eq!(p.cpu().x(0), result::SUCCESS);
     p.set_heap_size(0x20_0000);
     assert!(p.mem.is_mapped(HEAP_BASE + 0x1F_F000));
     assert!(!p.mem.is_mapped(HEAP_BASE + 0x20_0000));
     p.set_heap_size(0x1000);
-    assert_eq!(p.cpu.x(0), result::INVALID_SIZE);
+    assert_eq!(p.cpu().x(0), result::INVALID_SIZE);
     p.set_heap_size(TOTAL_MEMORY + 0x20_0000);
-    assert_eq!(p.cpu.x(0), result::OUT_OF_MEMORY);
+    assert_eq!(p.cpu().x(0), result::OUT_OF_MEMORY);
 }
 
 #[test]
 fn query_memory_reports_code_segment() {
     let mut p = boot(&[], &[]);
     let out = MAIN_STACK_TOP - 0x100;
-    p.cpu.regs[0] = out;
-    p.cpu.regs[2] = CODE_BASE + 0x123;
+    p.cpu_mut().regs[0] = out;
+    p.cpu_mut().regs[2] = CODE_BASE + 0x123;
     assert_eq!(p.svc(0x06), None);
-    assert_eq!(p.cpu.x(0), result::SUCCESS);
+    assert_eq!(p.cpu().x(0), result::SUCCESS);
     assert_eq!(p.mem.read_uint(out, 8).unwrap(), CODE_BASE);
     assert_eq!(p.mem.read_uint(out + 8, 8).unwrap(), 0x1000);
     assert_eq!(
@@ -123,8 +128,8 @@ fn query_memory_reports_code_segment() {
     );
     assert_eq!(p.mem.read_uint(out + 24, 4).unwrap(), 5); // R-X
     // Um endereço livre aparece como não mapeado.
-    p.cpu.regs[0] = out;
-    p.cpu.regs[2] = 0x4000_0000;
+    p.cpu_mut().regs[0] = out;
+    p.cpu_mut().regs[2] = 0x4000_0000;
     p.svc(0x06);
     assert_eq!(p.mem.read_uint(out + 16, 4).unwrap(), 0);
 }
@@ -132,12 +137,12 @@ fn query_memory_reports_code_segment() {
 #[test]
 fn get_info_values_and_errors() {
     let mut p = boot(&[], &[]);
-    let info = |p: &mut Process, id0: u64, handle: u64, id1: u64| {
-        p.cpu.regs[1] = id0;
-        p.cpu.regs[2] = handle;
-        p.cpu.regs[3] = id1;
+    let info = |p: &mut Process, id0: u64, handle: u32, id1: u64| {
+        p.cpu_mut().regs[1] = id0;
+        p.cpu_mut().regs[2] = handle as u64;
+        p.cpu_mut().regs[3] = id1;
         p.svc(0x29);
-        (p.cpu.x(0), p.cpu.x(1))
+        (p.cpu().x(0), p.cpu().x(1))
     };
     assert_eq!(info(&mut p, 4, CUR_PROCESS, 0), (0, HEAP_BASE));
     assert_eq!(info(&mut p, 14, CUR_PROCESS, 0), (0, STACK_REGION_BASE));
@@ -190,12 +195,12 @@ fn map_memory_moves_heap_into_stack_region() {
 }
 
 #[test]
-fn ipc_request_stops_with_clear_message() {
-    // adr x1, "sm:" ; svc 0x1F
-    let mut p = boot(&[adr(1, 0x400 - 0x80), svc(0x1F)], b"sm:\0");
+fn unknown_named_port_stops_with_clear_message() {
+    // adr x1, "xyz:" ; svc 0x1F
+    let mut p = boot(&[adr(1, 0x400 - 0x80), svc(0x1F)], b"xyz:\0");
     match p.run(100) {
         Stop::Unimplemented { what, pc } => {
-            assert!(what.contains("\"sm:\""), "{what}");
+            assert!(what.contains("\"xyz:\""), "{what}");
             assert_eq!(pc, CODE_BASE + 0x84);
         }
         other => panic!("{other:?}"),
@@ -204,8 +209,10 @@ fn ipc_request_stops_with_clear_message() {
 
 #[test]
 fn unknown_svc_and_break() {
-    let mut p = boot(&[svc(0x08)], &[]);
-    assert!(matches!(p.run(10), Stop::Unimplemented { what, .. } if what.contains("CreateThread")));
+    let mut p = boot(&[svc(0x13)], &[]);
+    assert!(
+        matches!(p.run(10), Stop::Unimplemented { what, .. } if what.contains("MapSharedMemory"))
+    );
     // svcBreak(0, 0x1234, 0)
     let mut p = boot(&[movz(1, 0x1234, 0), movz(0, 0, 0), svc(0x26)], &[]);
     assert_eq!(
@@ -236,8 +243,53 @@ fn crash_and_step_limit() {
 #[test]
 fn output_string_from_bad_pointer_is_an_error_not_a_crash() {
     let mut p = boot(&[], &[]);
-    p.cpu.regs[0] = 0x4000_0000;
-    p.cpu.regs[1] = 16;
+    p.cpu_mut().regs[0] = 0x4000_0000;
+    p.cpu_mut().regs[1] = 16;
     assert_eq!(p.svc(0x27), None);
-    assert_eq!(p.cpu.x(0), result::INVALID_CURRENT_MEMORY);
+    assert_eq!(p.cpu().x(0), result::INVALID_CURRENT_MEMORY);
+}
+
+#[test]
+fn ns_to_ticks_uses_19_2_mhz() {
+    assert_eq!(ns_to_ticks(1_000_000_000), 19_200_000);
+    assert_eq!(ns_to_ticks(1), 1, "arredonda para cima");
+    assert_eq!(ns_to_ticks(0), 0);
+}
+
+#[test]
+fn sleeping_advances_clock_without_executing() {
+    // movz x0, #0xF, lsl #16 (983040 ns) ; svc 0xB ; svc 0x7
+    let mut p = boot(&[movz(0, 0xF, 16), svc(0x0B), svc(0x7)], &[]);
+    assert_eq!(p.run(1000), Stop::Exited);
+    assert!(p.ticks() >= ns_to_ticks(983_040), "{}", p.ticks());
+}
+
+#[test]
+fn waiting_forever_on_unsignaled_event_is_deadlock() {
+    let mut p = boot(&[0x1400_0000], &[]);
+    let (_, r) = p.create_event();
+    // Lista de handles na pilha.
+    let list = MAIN_STACK_TOP - 0x10;
+    p.mem.write_uint(list, 4, r as u64).unwrap();
+    p.cpu_mut().regs[1] = list;
+    p.cpu_mut().regs[2] = 1;
+    p.cpu_mut().regs[3] = u64::MAX;
+    assert_eq!(p.svc(0x18), None);
+    assert_eq!(p.threads[0].state, ThreadState::Waiting);
+    assert_eq!(p.run(1000), Stop::Deadlock);
+}
+
+#[test]
+fn wait_synchronization_bad_handle_and_too_many() {
+    let mut p = boot(&[], &[]);
+    let list = MAIN_STACK_TOP - 0x10;
+    p.mem.write_uint(list, 4, 0xDEAD).unwrap();
+    p.cpu_mut().regs[1] = list;
+    p.cpu_mut().regs[2] = 1;
+    p.cpu_mut().regs[3] = 0;
+    p.svc(0x18);
+    assert_eq!(p.cpu().x(0), result::INVALID_HANDLE);
+    p.cpu_mut().regs[2] = 0x41;
+    p.svc(0x18);
+    assert_eq!(p.cpu().x(0), result::OUT_OF_RANGE);
 }

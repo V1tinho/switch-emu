@@ -73,7 +73,7 @@ fn main() -> Result<ExitCode> {
                     eprintln!("[kernel] {l}");
                 }
             }
-            eprintln!("[switch-emu] {stop} após {} instruções", p.cpu.ticks);
+            eprintln!("[switch-emu] {stop} após {} instruções", p.ticks());
             Ok(match stop {
                 emu_kernel::Stop::Exited | emu_kernel::Stop::Returned { .. } => ExitCode::SUCCESS,
                 _ => ExitCode::FAILURE,
