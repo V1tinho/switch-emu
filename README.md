@@ -15,6 +15,7 @@ Emulador **clean-room** de Nintendo Switch 1 (Tegra X1 / Cortex-A57 / AArch64), 
 | `emu-kernel` | HLE do Horizon (SVCs, IPC)                     | Fase 4        |
 | `emu-gpu`    | GPU Maxwell → Vulkan                           | futuro        |
 | `emu-cli`    | Binário `switch-emu`                           | —             |
+| `emu-frontend` | Launcher gráfico (biblioteca + controle)     | em andamento  |
 
 ## Requisitos
 
@@ -33,9 +34,38 @@ Rodar um binário flat (só para testar a CPU; syscalls fake `write`/`exit` no e
 cargo run -p emu-cli -- run-bin tests/asm/build/calls.bin --trace
 ```
 
+## Launcher (interface gráfica)
+
+```bash
+cargo run --release -p emu-frontend
+```
+
+- **Biblioteca:** em Configurações, adicione pastas com seus homebrews (`.nro`) e os dumps que você
+  mesmo fez do seu console (`.nsp`/`.xci`). Nome, autor, versão e ícone dos NROs vêm do próprio arquivo.
+  NSP/XCI aparecem pelo nome do arquivo até existir a descriptografia com o seu `prod.keys`.
+- **Baixar homebrew:** adicione projetos open source do GitHub (`dono/repositorio`). O launcher consulta a
+  release mais recente e baixa os `.nro` anexados para a primeira pasta da biblioteca. O launcher não
+  busca nem baixa jogos comerciais, chaves ou firmware.
+- **Controle do Xbox One** (no Windows via XInput; no Linux via evdev, que exige `libudev`):
+
+  | Botão | Ação |
+  |---|---|
+  | Direcional / analógico esquerdo | mover a seleção (segurar repete) |
+  | A | abrir / confirmar |
+  | B | voltar |
+  | X | remover fonte ou pasta |
+  | Y | recarregar a biblioteca |
+  | LB / RB | trocar de aba |
+  | View | tela cheia |
+
+  Teclado: setas, Enter, Esc, Q/E, Delete, F5 e F11.
+- **Jogar:** ainda não abre nada, porque o emulador só tem a CPU. O launcher mostra quais fases faltam.
+
 ## Status
 
 - [x] Fase 0: workspace, CI (fmt, clippy, test, comparação com qemu)
+- [x] Launcher: biblioteca, homebrew do GitHub, controle do Xbox One (adiantado da Fase 6)
+- [ ] Fase 3 (parcial): metadados de NRO e NACP já são lidos; falta carregar e executar
 - [x] Fase 1: CPU AArch64, parte inteira. **Critério de pronto atingido:** `tests/asm/fib.s`
       (assembly) e `tests/asm/fib_c.c` (C com `clang -O2`) calculam Fibonacci e imprimem via
       syscall fake, com saída idêntica à do `qemu-aarch64`. O `fib.s` também roda dentro do `cargo test`.

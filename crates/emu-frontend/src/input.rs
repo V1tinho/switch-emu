@@ -20,6 +20,8 @@ pub enum Nav {
     PrevTab,
     /// RB / E: próxima aba.
     NextTab,
+    /// X / Delete: ação secundária (remover fonte ou pasta).
+    Secondary,
     /// Y / F5: recarregar biblioteca.
     Refresh,
     /// View (Back) / F11: tela cheia.
@@ -39,6 +41,7 @@ pub fn map_button(b: gilrs::Button) -> Option<Nav> {
         East => Nav::Back,
         LeftTrigger => Nav::PrevTab,
         RightTrigger => Nav::NextTab,
+        West => Nav::Secondary,
         North => Nav::Refresh,
         Select => Nav::ToggleFullscreen,
         _ => return None,
@@ -140,7 +143,8 @@ mod tests {
         assert_eq!(map_button(gilrs::Button::LeftTrigger), Some(Nav::PrevTab)); // LB
         assert_eq!(map_button(gilrs::Button::RightTrigger), Some(Nav::NextTab)); // RB
         assert_eq!(map_button(gilrs::Button::DPadDown), Some(Nav::Down));
-        assert_eq!(map_button(gilrs::Button::West), None); // X sem uso
+        assert_eq!(map_button(gilrs::Button::West), Some(Nav::Secondary)); // X
+        assert_eq!(map_button(gilrs::Button::LeftTrigger2), None); // LT sem uso
     }
 
     #[test]
