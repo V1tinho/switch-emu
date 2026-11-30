@@ -329,6 +329,101 @@ impl Cpu {
                 };
                 self.set_x(rd, res);
             }
+
+            Instr::MulAdd {
+                sf,
+                sub,
+                rd,
+                rn,
+                rm,
+                ra,
+            } => {
+                let prod = self.x(rn).wrapping_mul(self.x(rm));
+                let acc = self.x(ra);
+                let res = if sub {
+                    acc.wrapping_sub(prod)
+                } else {
+                    acc.wrapping_add(prod)
+                };
+                self.set_x(rd, res & width_mask(sf));
+            }
+
+            Instr::MulLong {
+                signed,
+                sub,
+                rd,
+                rn,
+                rm,
+                ra,
+            } => {
+                let (a, b) = (self.x(rn) as u32, self.x(rm) as u32);
+                let prod = if signed {
+                    (a as i32 as i64).wrapping_mul(b as i32 as i64) as u64
+                } else {
+                    a as u64 * b as u64
+                };
+                let acc = self.x(ra);
+                let res = if sub {
+                    acc.wrapping_sub(prod)
+                } else {
+                    acc.wrapping_add(prod)
+                };
+                self.set_x(rd, res);
+            }
+
+            Instr::MulHigh { signed, rd, rn, rm } => {
+                let (a, b) = (self.x(rn), self.x(rm));
+                let hi = if signed {
+                    ((a as i64 as i128 * b as i64 as i128) >> 64) as u64
+                } else {
+                    ((a as u128 * b as u128) >> 64) as u64
+                };
+                self.set_x(rd, hi);
+            }
+
+            Instr::Div {
+                sf,
+                signed,
+                rd,
+                rn,
+                rm,
+            } => {
+                let m = width_mask(sf);
+                let (a, b) = (self.x(rn) & m, self.x(rm) & m);
+                let res = if b == 0 {
+                    0
+                } else if signed {
+                    // Estende o sinal da largura do operando; MIN / -1 dá MIN.
+                    if sf {
+                        (a as i64).wrapping_div(b as i64) as u64
+                    } else {
+                        (a as u32 as i32).wrapping_div(b as u32 as i32) as u32 as u64
+                    }
+                } else {
+                    a / b
+                };
+                self.set_x(rd, res & m);
+            }
+
+            Instr::AddSubExt {
+                sf,
+                sub,
+                set_flags,
+                rd,
+                rn,
+                rm,
+                extend,
+                shift,
+            } => {
+                let a = self.x_or_sp(rn);
+                let b = extend_reg(self.x(rm), extend, shift as u32);
+                let res = self.add_sub(sf, sub, set_flags, a, b);
+                if set_flags {
+                    self.set_x(rd, res);
+                } else {
+                    self.set_x_or_sp(rd, res);
+                }
+            }
         }
 
         self.pc = next_pc;

@@ -153,6 +153,51 @@ pub enum Instr {
     },
     /// ADR (`Rd = PC + imm`) / ADRP (`Rd = (PC & !0xFFF) + imm * 4096`).
     Adr { page: bool, rd: u8, imm: i64 },
+    /// MADD/MSUB: `Rd = Ra ± Rn * Rm` (MUL/MNEG são aliases com Ra = ZR).
+    MulAdd {
+        sf: bool,
+        sub: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+    },
+    /// SMADDL/SMSUBL/UMADDL/UMSUBL: `Xd = Xa ± Wn * Wm` (32x32 → 64).
+    MulLong {
+        signed: bool,
+        sub: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+    },
+    /// SMULH/UMULH: 64 bits altos do produto de 128 bits.
+    MulHigh {
+        signed: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    /// UDIV/SDIV. Divisão por zero dá 0 (não gera exceção no AArch64).
+    Div {
+        sf: bool,
+        signed: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    /// ADD/ADDS/SUB/SUBS (extended register): Rm estendido e deslocado (0–4).
+    /// Rn e (sem flags) Rd usam SP para 31.
+    AddSubExt {
+        sf: bool,
+        sub: bool,
+        set_flags: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        shift: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,6 +555,87 @@ pub static TABLE: &[Entry] = &[
         pattern: 0xD503_201F,
         name: "HINT (NOP)",
         decode: |_| Some(Instr::Nop),
+    },
+    // C4.1.95 Data-processing (3 source): sf op54 11011 op31 Rm o0 Ra Rn Rd
+    Entry {
+        mask: 0x7FE0_0000,
+        pattern: 0x1B00_0000,
+        name: "MADD/MSUB",
+        decode: |insn| {
+            Some(Instr::MulAdd {
+                sf: bit(insn, 31),
+                sub: bit(insn, 15),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+                ra: reg(insn, 10),
+            })
+        },
+    },
+    Entry {
+        mask: 0xFF60_0000,
+        pattern: 0x9B20_0000,
+        name: "SMADDL/SMSUBL/UMADDL/UMSUBL",
+        decode: |insn| {
+            Some(Instr::MulLong {
+                signed: !bit(insn, 23),
+                sub: bit(insn, 15),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+                ra: reg(insn, 10),
+            })
+        },
+    },
+    Entry {
+        mask: 0xFF60_8000,
+        pattern: 0x9B40_0000,
+        name: "SMULH/UMULH",
+        decode: |insn| {
+            Some(Instr::MulHigh {
+                signed: !bit(insn, 23),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+            })
+        },
+    },
+    // C4.1.95 Data-processing (2 source), divisão: sf 0 0 11010110 Rm 00001 o1 Rn Rd
+    Entry {
+        mask: 0x7FE0_F800,
+        pattern: 0x1AC0_0800,
+        name: "UDIV/SDIV",
+        decode: |insn| {
+            Some(Instr::Div {
+                sf: bit(insn, 31),
+                signed: bit(insn, 10),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+            })
+        },
+    },
+    // C4.1.95 Add/subtract (extended register): sf op S 01011 00 1 Rm option imm3 Rn Rd
+    Entry {
+        mask: 0x1FE0_0000,
+        pattern: 0x0B20_0000,
+        name: "ADD/SUB (extended reg)",
+        decode: |insn| {
+            let shift = bits(insn, 10, 3);
+            if shift > 4 {
+                return None;
+            }
+            Some(Instr::AddSubExt {
+                sf: bit(insn, 31),
+                sub: bit(insn, 30),
+                set_flags: bit(insn, 29),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+                extend: ExtendType::from_bits(bits(insn, 13, 3)),
+                shift: shift as u8,
+            })
+        },
     },
 ];
 
