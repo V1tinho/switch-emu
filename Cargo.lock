@@ -757,6 +757,8 @@ version = "0.1.0"
 name = "emu-loader"
 version = "0.1.0"
 dependencies = [
+ "emu-cpu",
+ "emu-mem",
  "thiserror 2.0.21",
 ]
 

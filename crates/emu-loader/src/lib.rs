@@ -1,9 +1,12 @@
 //! Loaders de executáveis do Switch (Fase 3).
 //!
-//! Por enquanto: leitura de metadados de NRO (ícone, NACP), usada pelo launcher.
+//! - Metadados de NRO (ícone, NACP), usados pelo launcher.
+//! - Carregamento de NRO no espaço de endereçamento ([`load_nro`]).
 
+pub mod load;
 pub mod nacp;
 pub mod nro;
 
+pub use load::{LoadError, LoadedNro, load_nro};
 pub use nacp::Nacp;
 pub use nro::{NroAssets, NroError, NroHeader, parse_assets, parse_header};
