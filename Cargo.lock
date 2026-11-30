@@ -763,6 +763,10 @@ dependencies = [
 [[package]]
 name = "emu-mem"
 version = "0.1.0"
+dependencies = [
+ "emu-cpu",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "epaint"
