@@ -73,6 +73,34 @@ pub enum Instr {
         shift: ShiftType,
         amount: u8,
     },
+    /// SBFM/BFM/UBFM: base de LSL/LSR/ASR (imediato), UBFX/SBFX, BFI/BFXIL,
+    /// UXTB/UXTH, SXTB/SXTH/SXTW. As máscaras já vêm do `DecodeBitMasks`.
+    Bitfield {
+        sf: bool,
+        kind: BitfieldKind,
+        rd: u8,
+        rn: u8,
+        immr: u8,
+        imms: u8,
+        wmask: u64,
+        tmask: u64,
+    },
+    /// EXTR: extrai `datasize` bits de Rn:Rm a partir de `lsb` (ROR imediato é EXTR com Rn == Rm).
+    Extr {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        lsb: u8,
+    },
+    /// LSLV/LSRV/ASRV/RORV: shift pela quantidade em Rm (módulo a largura).
+    ShiftVar {
+        sf: bool,
+        ty: ShiftType,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +155,16 @@ impl LogicOp {
             _ => Self::Ands,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldKind {
+    /// Insere e estende o sinal (ASR, SBFX, SXT*).
+    Sbfm,
+    /// Insere mantendo os outros bits de Rd (BFI, BFXIL).
+    Bfm,
+    /// Insere com zeros (LSL, LSR, UBFX, UXT*).
+    Ubfm,
 }
 
 /// Uma entrada da tabela de decodificação.
@@ -279,6 +317,35 @@ pub static TABLE: &[Entry] = &[
         pattern: 0x0A00_0000,
         name: "AND/ORR/EOR/ANDS... (shifted reg)",
         decode: dec_logical_shifted,
+    },
+    // C4.1.92 Bitfield: sf opc 100110 N immr imms Rn Rd
+    Entry {
+        mask: 0x1F80_0000,
+        pattern: 0x1300_0000,
+        name: "SBFM/BFM/UBFM",
+        decode: dec_bitfield,
+    },
+    // C4.1.92 Extract: sf 00 100111 N 0 Rm imms Rn Rd
+    Entry {
+        mask: 0x7FA0_0000,
+        pattern: 0x1380_0000,
+        name: "EXTR",
+        decode: dec_extr,
+    },
+    // C4.1.95 Data-processing (2 source), shifts: sf 0 0 11010110 Rm 0010 op2 Rn Rd
+    Entry {
+        mask: 0x7FE0_F000,
+        pattern: 0x1AC0_2000,
+        name: "LSLV/LSRV/ASRV/RORV",
+        decode: |insn| {
+            Some(Instr::ShiftVar {
+                sf: bit(insn, 31),
+                ty: ShiftType::from_bits(bits(insn, 10, 2)),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+            })
+        },
     },
 ];
 
@@ -441,6 +508,47 @@ fn dec_logical_shifted(insn: u32) -> Option<Instr> {
         rm: reg(insn, 16),
         shift: ShiftType::from_bits(bits(insn, 22, 2)),
         amount: amount as u8,
+    })
+}
+
+fn dec_bitfield(insn: u32) -> Option<Instr> {
+    let sf = bit(insn, 31);
+    let n = bit(insn, 22);
+    let (immr, imms) = (bits(insn, 16, 6), bits(insn, 10, 6));
+    if sf != n || (!sf && (immr >= 32 || imms >= 32)) {
+        return None;
+    }
+    let kind = match bits(insn, 29, 2) {
+        0 => BitfieldKind::Sbfm,
+        1 => BitfieldKind::Bfm,
+        2 => BitfieldKind::Ubfm,
+        _ => return None,
+    };
+    let (wmask, tmask) = decode_bit_masks(n, imms, immr, false, sf)?;
+    Some(Instr::Bitfield {
+        sf,
+        kind,
+        rd: reg(insn, 0),
+        rn: reg(insn, 5),
+        immr: immr as u8,
+        imms: imms as u8,
+        wmask,
+        tmask,
+    })
+}
+
+fn dec_extr(insn: u32) -> Option<Instr> {
+    let sf = bit(insn, 31);
+    let lsb = bits(insn, 10, 6);
+    if sf != bit(insn, 22) || (!sf && lsb >= 32) {
+        return None;
+    }
+    Some(Instr::Extr {
+        sf,
+        rd: reg(insn, 0),
+        rn: reg(insn, 5),
+        rm: reg(insn, 16),
+        lsb: lsb as u8,
     })
 }
 
@@ -767,6 +875,16 @@ mod tests {
         assert_eq!(decode(0x1240_1C20), None);
         // imms todo 1 é reservado
         assert_eq!(decode(0x9240_FC20), None);
+    }
+
+    #[test]
+    fn bitfield_reserved() {
+        // ubfm com sf=1 e N=0
+        assert_eq!(decode(0xD33C_EC20), None);
+        // ubfm w0, w1, #32, #31 (immr >= 32 em 32 bits)
+        assert_eq!(decode(0x5320_7C20), None);
+        // opc=11 não alocado
+        assert_eq!(decode(0xF340_0000), None);
     }
 
     #[test]

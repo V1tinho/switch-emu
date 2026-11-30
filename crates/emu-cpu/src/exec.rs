@@ -2,9 +2,9 @@
 
 use thiserror::Error;
 
-use crate::alu::{add_with_carry, shift, width_mask};
+use crate::alu::{ShiftType, add_with_carry, shift, width_mask};
 use crate::bus::{Bus, MemFault};
-use crate::decode::{AddrMode, BranchRegKind, Instr, LogicOp, MoveWideKind, decode};
+use crate::decode::{AddrMode, BitfieldKind, BranchRegKind, Instr, LogicOp, MoveWideKind, decode};
 use crate::state::{Cpu, Nzcv};
 
 /// O que aconteceu depois de um passo bem-sucedido.
@@ -166,6 +166,54 @@ impl Cpu {
                 }
                 let res = self.logical(sf, op, self.x(rn), b);
                 self.set_x(rd, res);
+            }
+
+            Instr::Bitfield {
+                sf,
+                kind,
+                rd,
+                rn,
+                immr,
+                imms,
+                wmask,
+                tmask,
+            } => {
+                // Pseudocódigo de SBFM/BFM/UBFM no ARM ARM.
+                let src = self.x(rn);
+                let dst = if kind == BitfieldKind::Bfm {
+                    self.x(rd)
+                } else {
+                    0
+                };
+                let bot = (dst & !wmask) | (shift(src, ShiftType::Ror, immr as u32, sf) & wmask);
+                let top = if kind == BitfieldKind::Sbfm {
+                    if (src >> imms) & 1 != 0 { u64::MAX } else { 0 }
+                } else {
+                    dst
+                };
+                self.set_x(rd, ((top & !tmask) | (bot & tmask)) & width_mask(sf));
+            }
+
+            Instr::Extr {
+                sf,
+                rd,
+                rn,
+                rm,
+                lsb,
+            } => {
+                let (hi, lo) = (self.x(rn), self.x(rm));
+                let size = if sf { 64 } else { 32 };
+                let res = if lsb == 0 {
+                    lo
+                } else {
+                    (lo >> lsb) | (hi << (size - lsb as u32))
+                };
+                self.set_x(rd, res & width_mask(sf));
+            }
+
+            Instr::ShiftVar { sf, ty, rd, rn, rm } => {
+                let amount = (self.x(rm) % if sf { 64 } else { 32 }) as u32;
+                self.set_x(rd, shift(self.x(rn), ty, amount, sf));
             }
         }
 
