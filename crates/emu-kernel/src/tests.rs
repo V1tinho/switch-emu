@@ -209,9 +209,9 @@ fn unknown_named_port_stops_with_clear_message() {
 
 #[test]
 fn unknown_svc_and_break() {
-    let mut p = boot(&[svc(0x13)], &[]);
+    let mut p = boot(&[svc(0x15)], &[]);
     assert!(
-        matches!(p.run(10), Stop::Unimplemented { what, .. } if what.contains("MapSharedMemory"))
+        matches!(p.run(10), Stop::Unimplemented { what, .. } if what.contains("CreateTransferMemory"))
     );
     // svcBreak(0, 0x1234, 0)
     let mut p = boot(&[movz(1, 0x1234, 0), movz(0, 0, 0), svc(0x26)], &[]);

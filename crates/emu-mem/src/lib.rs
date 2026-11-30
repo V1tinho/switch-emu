@@ -46,6 +46,7 @@ pub enum MemState {
     CodeStatic = 0x03,
     CodeMutable = 0x04,
     Heap = 0x05,
+    SharedMem = 0x06,
     ThreadLocal = 0x0C,
 }
 

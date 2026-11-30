@@ -239,17 +239,30 @@ pub struct Thread {
 enum KObject {
     Thread(usize),
     Session(u32),
+    SharedMemory(usize),
     ReadableEvent(usize),
     WritableEvent(usize),
 }
 
-/// Sessão IPC: aponta para um objeto de serviço, ou é um domínio com vários.
+/// Sessão IPC: aponta para um objeto de serviço, ou para um domínio (vários
+/// objetos endereçados por id). Clones de uma sessão em domínio compartilham
+/// o mesmo domínio.
+#[derive(Clone, Copy)]
 enum Session {
     Single(u32),
-    Domain {
-        objects: BTreeMap<u32, u32>,
-        next: u32,
-    },
+    Domain(u32),
+}
+
+struct Domain {
+    objects: BTreeMap<u32, u32>,
+    next: u32,
+}
+
+/// Memória compartilhada entre um serviço HLE e o processo.
+struct SharedMemory {
+    data: Vec<u8>,
+    /// Endereço onde o processo a mapeou.
+    mapped_at: Option<u64>,
 }
 
 // ---------------------------------------------------------------- processo
@@ -284,6 +297,9 @@ pub struct Process {
     events: Vec<bool>,
     sessions: HashMap<u32, Session>,
     next_session: u32,
+    domains: HashMap<u32, Domain>,
+    next_domain: u32,
+    shared_memories: Vec<SharedMemory>,
     service_objects: HashMap<u32, Box<dyn Service>>,
     next_object: u32,
     /// Durante uma chamada de serviço, o objeto sai do mapa; o id fica aqui.
@@ -305,8 +321,8 @@ fn config_entry(key: u32, flags: u32, v0: u64, v1: u64) -> [u8; 24] {
 /// SVCs que o processo pode usar; vai na dica `SyscallAvailableHint`.
 const IMPLEMENTED_SVCS: &[u16] = &[
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
-    0x11, 0x12, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x21, 0x24, 0x25, 0x26,
-    0x27, 0x29, 0x2A, 0x2B, 0x45,
+    0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x21, 0x24,
+    0x25, 0x26, 0x27, 0x29, 0x2A, 0x2B, 0x45,
 ];
 
 impl Process {
@@ -351,6 +367,9 @@ impl Process {
             events: Vec::new(),
             sessions: HashMap::new(),
             next_session: 1,
+            domains: HashMap::new(),
+            next_domain: 1,
+            shared_memories: Vec::new(),
             service_objects: HashMap::new(),
             next_object: 1,
             resched: false,
@@ -443,6 +462,37 @@ impl Process {
         self.next_object += 1;
         self.service_objects.insert(id, svc);
         id
+    }
+
+    /// Cria uma memória compartilhada (para um serviço) e devolve (id, handle).
+    pub fn create_shared_memory(&mut self, size: usize) -> (usize, u32) {
+        let id = self.shared_memories.len();
+        self.shared_memories.push(SharedMemory {
+            data: vec![0; size],
+            mapped_at: None,
+        });
+        (id, self.add_handle(KObject::SharedMemory(id)))
+    }
+
+    /// Escreve na memória compartilhada (e na cópia mapeada pelo processo, se houver).
+    pub fn write_shared_memory(&mut self, id: usize, offset: usize, bytes: &[u8]) {
+        let shm = &mut self.shared_memories[id];
+        let end = (offset + bytes.len()).min(shm.data.len());
+        if offset >= end {
+            return;
+        }
+        shm.data[offset..end].copy_from_slice(&bytes[..end - offset]);
+        if let Some(base) = shm.mapped_at {
+            let _ = self
+                .mem
+                .write_privileged(base + offset as u64, &bytes[..end - offset]);
+        }
+    }
+
+    /// Duplica um handle (para devolver o mesmo objeto como "copy handle").
+    pub fn duplicate_handle(&mut self, h: u32) -> Option<u32> {
+        let obj = self.handles.get(&h).copied()?;
+        Some(self.add_handle(obj))
     }
 
     /// Cria um evento; devolve (handle gravável, handle legível).
@@ -730,6 +780,50 @@ impl Process {
                             result::SUCCESS
                         }
                     }
+                    _ => result::INVALID_HANDLE,
+                };
+                self.ret(code);
+            }
+            0x13 => {
+                // MapSharedMemory(handle, addr, size, perm)
+                let code = match self.lookup(a[0] as u32) {
+                    Some(KObject::SharedMemory(id)) => {
+                        let len = self.shared_memories[id].data.len() as u64;
+                        let size = a[2];
+                        if size == 0 || size > len.next_multiple_of(PAGE_SIZE) {
+                            result::INVALID_SIZE
+                        } else if !matches!(a[3], 1 | 3) {
+                            result::INVALID_ENUM_VALUE
+                        } else if self
+                            .mem
+                            .map(a[1], size, Perm(a[3] as u8), MemState::SharedMem)
+                            .is_err()
+                        {
+                            result::INVALID_MEMORY_REGION
+                        } else {
+                            let data = self.shared_memories[id].data.clone();
+                            self.mem
+                                .write_privileged(a[1], &data)
+                                .expect("acabou de ser mapeado");
+                            self.shared_memories[id].mapped_at = Some(a[1]);
+                            result::SUCCESS
+                        }
+                    }
+                    _ => result::INVALID_HANDLE,
+                };
+                self.ret(code);
+            }
+            0x14 => {
+                // UnmapSharedMemory(handle, addr, size)
+                let code = match self.lookup(a[0] as u32) {
+                    Some(KObject::SharedMemory(id))
+                        if self.shared_memories[id].mapped_at == Some(a[1]) =>
+                    {
+                        let _ = self.mem.unmap(a[1], a[2]);
+                        self.shared_memories[id].mapped_at = None;
+                        result::SUCCESS
+                    }
+                    Some(KObject::SharedMemory(_)) => result::INVALID_MEMORY_REGION,
                     _ => result::INVALID_HANDLE,
                 };
                 self.ret(code);
@@ -1127,7 +1221,7 @@ impl Process {
             self.ret(result::INVALID_CURRENT_MEMORY);
             return None;
         }
-        let is_domain = matches!(self.sessions.get(&sid), Some(Session::Domain { .. }));
+        let is_domain = matches!(self.sessions.get(&sid), Some(Session::Domain(_)));
         let req = match ipc::parse_request(&msg, is_domain) {
             Ok(r) => r,
             Err(e) => return self.unimplemented(format!("mensagem IPC inválida: {e}")),
@@ -1159,25 +1253,26 @@ impl Process {
         match req.command_id {
             // ConvertCurrentObjectToDomain -> u32 object id
             0 => {
-                let Some(Session::Single(obj)) = self.sessions.get(&sid) else {
+                let Some(Session::Single(obj)) = self.sessions.get(&sid).copied() else {
                     return self.unimplemented(
                         "ConvertCurrentObjectToDomain numa sessão que já é domínio".into(),
                     );
                 };
-                let obj = *obj;
                 let mut objects = BTreeMap::new();
                 objects.insert(1, obj);
-                self.sessions
-                    .insert(sid, Session::Domain { objects, next: 2 });
+                let did = self.next_domain;
+                self.next_domain += 1;
+                self.domains.insert(did, Domain { objects, next: 2 });
+                self.sessions.insert(sid, Session::Domain(did));
                 resp.push_u32(1);
             }
             // CopyFromCurrentDomain(object id) -> move handle
             1 => {
                 let want = req.u32_at(0);
-                let Some(Session::Domain { objects, .. }) = self.sessions.get(&sid) else {
+                let Some(Session::Domain(did)) = self.sessions.get(&sid).copied() else {
                     return self.unimplemented("CopyFromCurrentDomain fora de um domínio".into());
                 };
-                let Some(&obj) = objects.get(&want) else {
+                let Some(&obj) = self.domains[&did].objects.get(&want) else {
                     resp.result = result::INVALID_HANDLE as u32;
                     self.reply(&resp, false);
                     return None;
@@ -1187,12 +1282,14 @@ impl Process {
             }
             // CloneCurrentObject / CloneCurrentObjectEx -> move handle
             2 | 4 => {
-                let obj = match self.sessions.get(&sid) {
-                    Some(Session::Single(o)) => *o,
-                    Some(Session::Domain { objects, .. }) => *objects.get(&1).unwrap_or(&0),
-                    None => 0,
+                let Some(target) = self.sessions.get(&sid).copied() else {
+                    self.ret(result::SESSION_CLOSED);
+                    return None;
                 };
-                let h = self.new_session_for_object(obj);
+                let nsid = self.next_session;
+                self.next_session += 1;
+                self.sessions.insert(nsid, target);
+                let h = self.add_handle(KObject::Session(nsid));
                 resp.move_handles.push(h);
             }
             // QueryPointerBufferSize -> u16
@@ -1212,9 +1309,10 @@ impl Process {
 
     fn service_request(&mut self, sid: u32, req: &Request, is_domain: bool) -> Option<Stop> {
         // Qual objeto de serviço recebe a mensagem.
-        let obj = match self.sessions.get_mut(&sid) {
-            Some(Session::Single(o)) => *o,
-            Some(Session::Domain { objects, .. }) => {
+        let obj = match self.sessions.get(&sid).copied() {
+            Some(Session::Single(o)) => o,
+            Some(Session::Domain(did)) => {
+                let objects = &mut self.domains.get_mut(&did).expect("domínio existe").objects;
                 let d = req.domain.as_ref().expect("parse de domínio");
                 if d.kind == 2 {
                     objects.remove(&d.object_id);
@@ -1261,11 +1359,12 @@ impl Process {
         } = call;
         for o in new_objects {
             let id = self.add_object(o);
-            match self.sessions.get_mut(&sid) {
-                Some(Session::Domain { objects, next }) => {
-                    let did = *next;
-                    *next += 1;
-                    objects.insert(did, id);
+            match self.sessions.get(&sid).copied() {
+                Some(Session::Domain(dom)) => {
+                    let d = self.domains.get_mut(&dom).expect("domínio existe");
+                    let did = d.next;
+                    d.next += 1;
+                    d.objects.insert(did, id);
                     resp.out_objects.push(did);
                 }
                 _ => {
