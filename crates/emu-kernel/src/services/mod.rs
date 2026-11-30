@@ -6,6 +6,7 @@
 
 pub mod set;
 pub mod sm;
+pub mod time;
 
 use crate::Process;
 use crate::ipc::{Request, Response};
@@ -54,6 +55,9 @@ pub const fn make_result(module: u32, description: u32) -> u32 {
 pub fn create(name: &str) -> Option<Box<dyn Service>> {
     Some(match name {
         "set" => Box::new(set::Settings),
+        "time:u" => Box::new(time::StaticService::new("time:u")),
+        "time:a" => Box::new(time::StaticService::new("time:a")),
+        "time:s" => Box::new(time::StaticService::new("time:s")),
         _ => return None,
     })
 }
