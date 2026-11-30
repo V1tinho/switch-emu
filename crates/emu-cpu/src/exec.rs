@@ -2,9 +2,11 @@
 
 use thiserror::Error;
 
-use crate::alu::{ShiftType, add_with_carry, shift, width_mask};
+use crate::alu::{ShiftType, add_with_carry, extend_reg, shift, width_mask};
 use crate::bus::{Bus, MemFault};
-use crate::decode::{AddrMode, BitfieldKind, BranchRegKind, Instr, LogicOp, MoveWideKind, decode};
+use crate::decode::{
+    AddrMode, BitfieldKind, BranchRegKind, Instr, LoadExt, LogicOp, MoveWideKind, decode,
+};
 use crate::state::{Cpu, Nzcv};
 
 /// O que aconteceu depois de um passo bem-sucedido.
@@ -117,23 +119,51 @@ impl Cpu {
             Instr::LoadStore {
                 load,
                 size,
+                ext,
                 rt,
                 addr,
             } => {
-                let size = size as usize;
                 let (ea, writeback) = self.effective_address(addr);
                 // O acesso vem antes do writeback: se der fault, nenhum
                 // registrador muda e a instrução pode ser reexecutada.
                 if load {
-                    let val = bus.read_uint(ea, size)?;
-                    self.set_x(rt, val);
+                    let val = bus.read_uint(ea, size as usize)?;
+                    self.set_x(rt, extend_load(val, size, ext));
                 } else {
-                    bus.write_uint(ea, size, self.x(rt))?;
+                    bus.write_uint(ea, size as usize, self.x(rt))?;
                 }
                 if let Some((rn, val)) = writeback {
                     self.set_x_or_sp(rn, val);
                 }
             }
+
+            Instr::LoadStorePair {
+                load,
+                size,
+                ext,
+                rt,
+                rt2,
+                addr,
+            } => {
+                let (ea, writeback) = self.effective_address(addr);
+                let ea2 = ea.wrapping_add(size as u64);
+                let n = size as usize;
+                if load {
+                    // Lê os dois antes de escrever qualquer registrador.
+                    let a = bus.read_uint(ea, n)?;
+                    let b = bus.read_uint(ea2, n)?;
+                    self.set_x(rt, extend_load(a, size, ext));
+                    self.set_x(rt2, extend_load(b, size, ext));
+                } else {
+                    bus.write_uint(ea, n, self.x(rt))?;
+                    bus.write_uint(ea2, n, self.x(rt2))?;
+                }
+                if let Some((rn, val)) = writeback {
+                    self.set_x_or_sp(rn, val);
+                }
+            }
+
+            Instr::Nop => {}
 
             Instr::LogicalImm {
                 sf,
@@ -312,6 +342,15 @@ impl Cpu {
                 (base, Some((rn, base.wrapping_add_signed(imm))))
             }
             AddrMode::Literal { offset } => (self.pc.wrapping_add_signed(offset), None),
+            AddrMode::RegOffset {
+                rn,
+                rm,
+                extend,
+                shift,
+            } => {
+                let off = extend_reg(self.x(rm), extend, shift as u32);
+                (self.x_or_sp(rn).wrapping_add(off), None)
+            }
         }
     }
 
@@ -343,5 +382,16 @@ impl Cpu {
             self.nzcv = flags;
         }
         res & width_mask(sf)
+    }
+}
+
+/// Aplica a extensão de um load (`val` tem `size` bytes válidos).
+fn extend_load(val: u64, size: u8, ext: LoadExt) -> u64 {
+    let bits = size as u32 * 8;
+    let signed = || ((val << (64 - bits)) as i64 >> (64 - bits)) as u64;
+    match ext {
+        LoadExt::Zero => val,
+        LoadExt::SignX => signed(),
+        LoadExt::SignW => signed() & 0xFFFF_FFFF,
     }
 }

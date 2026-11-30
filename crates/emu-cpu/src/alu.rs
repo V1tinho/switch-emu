@@ -131,6 +131,49 @@ pub fn decode_bit_masks(
     Some((replicate(welem) & dmask, replicate(telem) & dmask))
 }
 
+/// Tipo de extensão de registrador (campo `option`, 3 bits): usado por
+/// ADD/SUB (extended register) e por load/store com offset em registrador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtendType {
+    Uxtb,
+    Uxth,
+    Uxtw,
+    Uxtx,
+    Sxtb,
+    Sxth,
+    Sxtw,
+    Sxtx,
+}
+
+impl ExtendType {
+    pub fn from_bits(b: u32) -> Self {
+        match b & 7 {
+            0 => Self::Uxtb,
+            1 => Self::Uxth,
+            2 => Self::Uxtw,
+            3 => Self::Uxtx,
+            4 => Self::Sxtb,
+            5 => Self::Sxth,
+            6 => Self::Sxtw,
+            _ => Self::Sxtx,
+        }
+    }
+}
+
+/// `ExtendReg()`: estende os bits baixos de `val` e desloca para a esquerda.
+pub fn extend_reg(val: u64, ty: ExtendType, shift: u32) -> u64 {
+    let v = match ty {
+        ExtendType::Uxtb => val as u8 as u64,
+        ExtendType::Uxth => val as u16 as u64,
+        ExtendType::Uxtw => val as u32 as u64,
+        ExtendType::Uxtx | ExtendType::Sxtx => val,
+        ExtendType::Sxtb => val as i8 as i64 as u64,
+        ExtendType::Sxth => val as i16 as i64 as u64,
+        ExtendType::Sxtw => val as i32 as i64 as u64,
+    };
+    v << shift
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

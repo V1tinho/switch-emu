@@ -7,7 +7,7 @@
 //!
 //! Os padrões vêm do ARM ARM (DDI 0487), capítulo C4 "A64 Instruction Set Encoding".
 
-use crate::alu::{ShiftType, decode_bit_masks};
+use crate::alu::{ExtendType, ShiftType, decode_bit_masks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instr {
@@ -45,14 +45,26 @@ pub enum Instr {
     BranchReg { kind: BranchRegKind, rn: u8 },
     /// SVC #imm16: chamada ao supervisor (o kernel HLE trata).
     Svc { imm: u16 },
-    /// LDR/STR (e as variantes B/H) de registrador inteiro.
-    /// `size` em bytes (1, 2, 4, 8). Loads estendem com zeros. Rt=31 é ZR.
+    /// LDR/STR/LDRS* de um registrador inteiro.
+    /// `size` em bytes (1, 2, 4, 8). Rt=31 é ZR. `ext` só importa em loads.
     LoadStore {
         load: bool,
         size: u8,
+        ext: LoadExt,
         rt: u8,
         addr: AddrMode,
     },
+    /// LDP/STP/LDPSW (e LDNP/STNP, que aqui são iguais). `size` = 4 ou 8.
+    LoadStorePair {
+        load: bool,
+        size: u8,
+        ext: LoadExt,
+        rt: u8,
+        rt2: u8,
+        addr: AddrMode,
+    },
+    /// Não faz nada: NOP, YIELD e outras dicas, e PRFM (prefetch).
+    Nop,
     /// AND/ORR/EOR/ANDS (imediato bitmask). Rd=31 é SP, exceto em ANDS (ZR).
     LogicalImm {
         sf: bool,
@@ -172,6 +184,24 @@ pub enum AddrMode {
     PostIndex { rn: u8, imm: i64 },
     /// `label`: relativo ao PC da instrução (imm19 * 4).
     Literal { offset: i64 },
+    /// `[Rn, Rm{, extend {#shift}}]`: offset em registrador, estendido e deslocado.
+    RegOffset {
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        shift: u8,
+    },
+}
+
+/// Como um load preenche o registrador destino.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadExt {
+    /// LDR/LDRB/LDRH: estende com zeros.
+    Zero,
+    /// LDRSB/LDRSH para Wt: estende o sinal até 32 bits e zera os 32 altos.
+    SignW,
+    /// LDRSB/LDRSH/LDRSW para Xt: estende o sinal até 64 bits.
+    SignX,
 }
 
 /// Operação lógica (campo `opc`, bits 30..29).
@@ -296,51 +326,48 @@ pub static TABLE: &[Entry] = &[
         },
     },
     // C4.1.94 Load/store register (unsigned immediate): size 111 0 01 opc imm12 Rn Rt
-    // (V=0, opc=00 STR / 01 LDR; LDRS* e PRFM ainda não)
     Entry {
-        mask: 0x3FC0_0000,
+        mask: 0x3F00_0000,
         pattern: 0x3900_0000,
-        name: "STR (imm, unsigned offset)",
-        decode: dec_ldst_uimm,
-    },
-    Entry {
-        mask: 0x3FC0_0000,
-        pattern: 0x3940_0000,
-        name: "LDR (imm, unsigned offset)",
+        name: "LDR/STR (imm, unsigned offset)",
         decode: dec_ldst_uimm,
     },
     // Load/store register (imm9): size 111 0 00 opc 0 imm9 idx Rn Rt
-    // idx: 00 = unscaled (STUR/LDUR), 01 = post-index, 11 = pre-index
+    // idx: 00 = unscaled (LDUR/STUR), 01 = post-index, 11 = pre-index
     Entry {
-        mask: 0x3FE0_0C00,
+        mask: 0x3F20_0C00,
         pattern: 0x3800_0000,
-        name: "STUR",
+        name: "LDUR/STUR",
         decode: dec_ldst_imm9,
     },
     Entry {
-        mask: 0x3FE0_0C00,
-        pattern: 0x3840_0000,
-        name: "LDUR",
-        decode: dec_ldst_imm9,
-    },
-    Entry {
-        mask: 0x3FE0_0400,
+        mask: 0x3F20_0400,
         pattern: 0x3800_0400,
-        name: "STR (imm, pre/post-index)",
+        name: "LDR/STR (imm, pre/post-index)",
         decode: dec_ldst_imm9,
     },
+    // Load/store register (register offset): size 111 0 00 opc 1 Rm option S 10 Rn Rt
     Entry {
-        mask: 0x3FE0_0400,
-        pattern: 0x3840_0400,
-        name: "LDR (imm, pre/post-index)",
-        decode: dec_ldst_imm9,
+        mask: 0x3F20_0C00,
+        pattern: 0x3820_0800,
+        name: "LDR/STR (register offset)",
+        decode: dec_ldst_regoff,
     },
-    // Load register (literal): opc 011 V=0 00 imm19 Rt (opc=00 W, 01 X; LDRSW/PRFM ainda não)
+    // Load register (literal): opc 011 V=0 00 imm19 Rt
+    // opc: 00 LDR Wt, 01 LDR Xt, 10 LDRSW, 11 PRFM
     Entry {
-        mask: 0xBF00_0000,
+        mask: 0x3F00_0000,
         pattern: 0x1800_0000,
         name: "LDR (literal)",
         decode: dec_ldr_literal,
+    },
+    // Load/store pair: opc 101 V=0 0 idx L imm7 Rt2 Rn Rt
+    // idx: 00 no-allocate (LDNP/STNP), 01 post, 10 offset, 11 pre
+    Entry {
+        mask: 0x3E00_0000,
+        pattern: 0x2800_0000,
+        name: "LDP/STP",
+        decode: dec_ldst_pair,
     },
     // C4.1.92 Logical (immediate): sf opc 100100 N immr imms Rn Rd
     Entry {
@@ -540,21 +567,57 @@ fn dec_branch_reg(insn: u32) -> Option<Instr> {
     })
 }
 
-fn dec_ldst_uimm(insn: u32) -> Option<Instr> {
-    let size = 1u8 << bits(insn, 30, 2);
+/// Interpreta `size:opc` dos loads/stores de um registrador (inteiro).
+/// `Err(())` = codificação não alocada; `Ok(None)` = PRFM (prefetch).
+fn ldst_op(size: u32, opc: u32) -> Result<Option<(bool, LoadExt)>, ()> {
+    match (opc, size) {
+        (0, _) => Ok(Some((false, LoadExt::Zero))),
+        (1, _) => Ok(Some((true, LoadExt::Zero))),
+        (2, 3) => Ok(None),
+        (2, _) => Ok(Some((true, LoadExt::SignX))),
+        (3, 0 | 1) => Ok(Some((true, LoadExt::SignW))),
+        _ => Err(()),
+    }
+}
+
+fn mk_ldst(insn: u32, addr: AddrMode) -> Option<Instr> {
+    let size = bits(insn, 30, 2);
+    let rt = reg(insn, 0);
+    let Some((load, ext)) = ldst_op(size, bits(insn, 22, 2)).ok()? else {
+        // PRFM: dica de cache. Com writeback não existe.
+        return match addr {
+            AddrMode::PreIndex { .. } | AddrMode::PostIndex { .. } => None,
+            _ => Some(Instr::Nop),
+        };
+    };
+    // Writeback com Rn == Rt (Rn != SP) é CONSTRAINED UNPREDICTABLE;
+    // escolhemos a opção permitida "UNDEFINED".
+    if let AddrMode::PreIndex { rn, .. } | AddrMode::PostIndex { rn, .. } = addr
+        && rn == rt
+        && rn != 31
+    {
+        return None;
+    }
     Some(Instr::LoadStore {
-        load: bit(insn, 22),
-        size,
-        rt: reg(insn, 0),
-        addr: AddrMode::Offset {
-            rn: reg(insn, 5),
-            imm: bits(insn, 10, 12) as u64 * size as u64,
-        },
+        load,
+        size: 1 << size,
+        ext,
+        rt,
+        addr,
     })
 }
 
+fn dec_ldst_uimm(insn: u32) -> Option<Instr> {
+    let scale = bits(insn, 30, 2);
+    let addr = AddrMode::Offset {
+        rn: reg(insn, 5),
+        imm: (bits(insn, 10, 12) as u64) << scale,
+    };
+    mk_ldst(insn, addr)
+}
+
 fn dec_ldst_imm9(insn: u32) -> Option<Instr> {
-    let (rn, rt) = (reg(insn, 5), reg(insn, 0));
+    let rn = reg(insn, 5);
     let imm = sign_extend(bits(insn, 12, 9), 9);
     let addr = match bits(insn, 10, 2) {
         0b00 => AddrMode::Unscaled { rn, imm },
@@ -562,30 +625,73 @@ fn dec_ldst_imm9(insn: u32) -> Option<Instr> {
         0b11 => AddrMode::PreIndex { rn, imm },
         _ => return None, // 10 = LDTR/STTR (não privilegiado), ainda não
     };
-    // Writeback com Rn == Rt (Rn != SP) é CONSTRAINED UNPREDICTABLE;
-    // escolhemos a opção permitida "UNDEFINED".
-    if matches!(addr, AddrMode::PreIndex { .. } | AddrMode::PostIndex { .. })
-        && rn == rt
-        && rn != 31
-    {
-        return None;
+    mk_ldst(insn, addr)
+}
+
+fn dec_ldst_regoff(insn: u32) -> Option<Instr> {
+    let option = bits(insn, 13, 3);
+    if option & 0b010 == 0 {
+        return None; // só UXTW, LSL (UXTX), SXTW e SXTX são válidos
     }
-    Some(Instr::LoadStore {
-        load: bit(insn, 22),
-        size: 1 << bits(insn, 30, 2),
-        rt,
-        addr,
-    })
+    let addr = AddrMode::RegOffset {
+        rn: reg(insn, 5),
+        rm: reg(insn, 16),
+        extend: ExtendType::from_bits(option),
+        shift: if bit(insn, 12) {
+            bits(insn, 30, 2) as u8
+        } else {
+            0
+        },
+    };
+    mk_ldst(insn, addr)
 }
 
 fn dec_ldr_literal(insn: u32) -> Option<Instr> {
+    let (size, ext) = match bits(insn, 30, 2) {
+        0 => (4, LoadExt::Zero),
+        1 => (8, LoadExt::Zero),
+        2 => (4, LoadExt::SignX),
+        _ => return Some(Instr::Nop), // PRFM (literal)
+    };
     Some(Instr::LoadStore {
         load: true,
-        size: if bit(insn, 30) { 8 } else { 4 },
+        size,
+        ext,
         rt: reg(insn, 0),
         addr: AddrMode::Literal {
             offset: sign_extend(bits(insn, 5, 19), 19) * 4,
         },
+    })
+}
+
+fn dec_ldst_pair(insn: u32) -> Option<Instr> {
+    let load = bit(insn, 22);
+    let (size, ext) = match bits(insn, 30, 2) {
+        0 => (4u8, LoadExt::Zero),
+        1 if load => (4, LoadExt::SignX), // LDPSW (com L=0 seria STGP, MTE)
+        2 => (8, LoadExt::Zero),
+        _ => return None,
+    };
+    let (rt, rt2, rn) = (reg(insn, 0), reg(insn, 10), reg(insn, 5));
+    let imm = sign_extend(bits(insn, 15, 7), 7) * size as i64;
+    let addr = match bits(insn, 23, 2) {
+        0b00 | 0b10 => AddrMode::Unscaled { rn, imm },
+        0b01 => AddrMode::PostIndex { rn, imm },
+        _ => AddrMode::PreIndex { rn, imm },
+    };
+    // CONSTRAINED UNPREDICTABLE → UNDEFINED: load com Rt == Rt2, ou
+    // writeback com a base igual a um dos registradores transferidos.
+    let writeback = matches!(addr, AddrMode::PreIndex { .. } | AddrMode::PostIndex { .. });
+    if (load && rt == rt2) || (writeback && rn != 31 && (rn == rt || rn == rt2)) {
+        return None;
+    }
+    Some(Instr::LoadStorePair {
+        load,
+        size,
+        ext,
+        rt,
+        rt2,
+        addr,
     })
 }
 
@@ -882,6 +988,7 @@ mod tests {
             Some(Instr::LoadStore {
                 load,
                 size,
+                ext: LoadExt::Zero,
                 rt,
                 addr,
             })
@@ -943,8 +1050,71 @@ mod tests {
         assert_eq!(decode(0xF840_8421), None);
         // ldr q0, [x1] (SIMD, V=1) ainda não
         assert_eq!(decode(0x3DC0_0020), None);
-        // ldrsw x0, [x1] (opc=10) ainda não
-        assert_eq!(decode(0xB980_0020), None);
+        // ldrsw x0, [x1, #4]
+        assert_eq!(
+            decode(0xB980_0420),
+            Some(Instr::LoadStore {
+                load: true,
+                size: 4,
+                ext: LoadExt::SignX,
+                rt: 0,
+                addr: Offset { rn: 1, imm: 4 }
+            })
+        );
+        // ldr w0, [x1, w2, sxtw #2]
+        assert_eq!(
+            decode(0xB862_D820),
+            ls(
+                true,
+                4,
+                0,
+                RegOffset {
+                    rn: 1,
+                    rm: 2,
+                    extend: ExtendType::Sxtw,
+                    shift: 2
+                }
+            )
+        );
+        // prfm pldl1keep, [x0] vira NOP
+        assert_eq!(decode(0xF980_0000), Some(Instr::Nop));
+        // ldrsw com opc=11 não alocado
+        assert_eq!(decode(0xB9C0_0020), None);
+        // register offset com option=000 (UXTB) não alocado
+        assert_eq!(decode(0xF862_0820), None);
+    }
+
+    #[test]
+    fn pairs() {
+        use AddrMode::*;
+        // stp x29, x30, [sp, #-16]!
+        assert_eq!(
+            decode(0xA9BF_7BFD),
+            Some(Instr::LoadStorePair {
+                load: false,
+                size: 8,
+                ext: LoadExt::Zero,
+                rt: 29,
+                rt2: 30,
+                addr: PreIndex { rn: 31, imm: -16 }
+            })
+        );
+        // ldpsw x0, x1, [x2, #8]
+        assert_eq!(
+            decode(0x6941_0440),
+            Some(Instr::LoadStorePair {
+                load: true,
+                size: 4,
+                ext: LoadExt::SignX,
+                rt: 0,
+                rt2: 1,
+                addr: Unscaled { rn: 2, imm: 8 }
+            })
+        );
+        // ldp x0, x0, [x1]: Rt == Rt2 em load → rejeitado
+        assert_eq!(decode(0xA940_0020), None);
+        // stp x0, x1, [x0, #16]!: writeback com Rn == Rt → rejeitado
+        assert_eq!(decode(0xA981_0400), None);
     }
 
     #[test]
