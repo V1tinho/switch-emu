@@ -82,7 +82,12 @@ cargo run --release -p emu-frontend
   - [ ] `hid`, `applet`/`am` completos, `set:sys`, RomFS e saves
   - [ ] Rodar um homebrew real compilado com o devkitPro (não dá para baixar o toolchain deste
         ambiente: o servidor do devkitPro recusa downloads automatizados)
-- [ ] Fase 5: GPU/vídeo (não iniciada)
+- [x] Etapa 2 (imagem na tela): `vi:m/s/u` (display, camada avulsa), binder com o protocolo
+      IGraphicBufferProducer, `nvdrv` (`/dev/nvmap`, `/dev/nvhost-ctrl`), memória block-linear
+      convertida para linear (`emu-gpu`). **Pronto:** a pilha de display da própria libnx
+      (`tests/homebrew/tela`) desenha e o quadro mostrado é idêntico pixel a pixel. O launcher
+      mostra a tela enquanto o homebrew roda; a CLI salva o quadro com `--screenshot`.
+- [ ] Fase 5: GPU 3D (Maxwell → Vulkan) ainda não iniciada; hoje só framebuffer por software
 - [ ] Fase 6: áudio (não iniciado); controle do Xbox One já funciona no launcher
 - [x] Launcher: biblioteca, homebrew do GitHub, controle, "Jogar" executa NROs e mostra o console
 

@@ -20,7 +20,7 @@ use eframe::egui::{
     StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use emu_frontend::input::{Nav, Repeater, map_button, move_in_grid, move_in_list, stick_direction};
-use emu_frontend::launch::{LaunchOutcome, launch};
+use emu_frontend::launch::{LaunchOutcome, launch_streaming};
 use emu_frontend::library::{Config, GameEntry, scan};
 use emu_frontend::sources::{self, Asset, Release};
 
@@ -61,6 +61,8 @@ enum Job {
     Release(String, Result<Release, String>),
     Downloaded(Result<PathBuf, String>),
     Launched(u64, LaunchOutcome),
+    /// Quadro novo mostrado pelo programa em execução.
+    Frame(u64, emu_kernel::display::Frame),
 }
 
 /// Execução disparada por "Jogar".
@@ -88,6 +90,8 @@ struct App {
     cols: usize,
     detail: Option<usize>,
     play: Option<PlayState>,
+    /// Último quadro do programa em execução, como textura.
+    screen: Option<TextureHandle>,
     run_id: u64,
     sel_row: usize,
     new_source: String,
@@ -143,6 +147,7 @@ impl App {
             cols: 1,
             detail: None,
             play: None,
+            screen: None,
             run_id: 0,
             sel_row: 0,
             new_source: String::new(),
@@ -236,7 +241,7 @@ impl App {
         });
     }
 
-    fn poll_jobs(&mut self) {
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(job) = self.jobs_rx.try_recv() {
             match job {
                 Job::Release(repo, Ok(r)) => {
@@ -247,7 +252,17 @@ impl App {
                 }
                 Job::Launched(id, outcome) => {
                     if matches!(self.play, Some(PlayState::Running(r)) if r == id) {
+                        if let LaunchOutcome::Ran(r) = &outcome
+                            && let Some(f) = &r.last_frame
+                        {
+                            self.show_frame(ctx, f);
+                        }
                         self.play = Some(PlayState::Done(outcome));
+                    }
+                }
+                Job::Frame(id, frame) => {
+                    if matches!(self.play, Some(PlayState::Running(r)) if r == id) {
+                        self.show_frame(ctx, &frame);
                     }
                 }
                 Job::Downloaded(r) => {
@@ -264,6 +279,19 @@ impl App {
         }
     }
 
+    fn show_frame(&mut self, ctx: &egui::Context, f: &emu_kernel::display::Frame) {
+        let img = egui::ColorImage::from_rgba_unmultiplied(
+            [f.width as usize, f.height as usize],
+            &f.rgba,
+        );
+        match &mut self.screen {
+            Some(t) => t.set(img, TextureOptions::NEAREST),
+            None => {
+                self.screen = Some(ctx.load_texture("tela-do-switch", img, TextureOptions::NEAREST))
+            }
+        }
+    }
+
     /// "Jogar": executa numa thread para a interface não travar.
     fn start_play(&mut self, idx: usize, ctx: &egui::Context) {
         if matches!(self.play, Some(PlayState::Running(_))) {
@@ -275,9 +303,16 @@ impl App {
         self.run_id += 1;
         let (id, tx, ctx) = (self.run_id, self.jobs_tx.clone(), ctx.clone());
         self.play = Some(PlayState::Running(id));
+        self.screen = None;
         std::thread::spawn(move || {
+            let (ftx, fctx) = (tx.clone(), ctx.clone());
+            let on_frame = move |f: &emu_kernel::display::Frame| {
+                let _ = ftx.send(Job::Frame(id, f.clone()));
+                fctx.request_repaint();
+            };
             // Um bug no emulador não pode deixar a interface esperando para sempre.
-            let outcome = std::panic::catch_unwind(|| launch(&entry)).unwrap_or_else(|e| {
+            let run = std::panic::AssertUnwindSafe(|| launch_streaming(&entry, on_frame));
+            let outcome = std::panic::catch_unwind(run).unwrap_or_else(|e| {
                 let msg = e
                     .downcast_ref::<String>()
                     .cloned()
@@ -288,6 +323,8 @@ impl App {
                     stop: format!("erro interno do emulador: {msg}"),
                     success: false,
                     instructions: 0,
+                    frames: 0,
+                    last_frame: None,
                 })
             });
             let _ = tx.send(Job::Launched(id, outcome));
@@ -832,7 +869,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame += 1;
-        self.poll_jobs();
+        self.poll_jobs(&ctx);
         let before = (self.tab, self.sel_game);
         for nav in self.collect_input(&ctx) {
             self.handle(nav, &ctx);
@@ -1087,8 +1124,11 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.set_width(720.0);
+                // Com a tela do jogo aberta, o cabeçalho fica compacto para tudo caber.
+                let compact = self.screen.is_some() && self.play.is_some();
+                let icon_size = if compact { 72.0 } else { 220.0 };
                 ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(220.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(icon_size), Sense::hover());
                     draw_icon(ui, rect, &game, tex.as_ref());
                     ui.add_space(20.0);
                     ui.vertical(|ui| {
@@ -1101,21 +1141,25 @@ impl App {
                         if let Some(a) = &game.author {
                             ui.label(RichText::new(a).color(MUTED));
                         }
-                        ui.add_space(8.0);
-                        ui.label(format!("Tipo: {}", game.kind.label()));
-                        if let Some(v) = &game.version {
-                            ui.label(format!("Versão: {v}"));
+                        if !compact {
+                            ui.add_space(8.0);
+                            ui.label(format!("Tipo: {}", game.kind.label()));
+                            if let Some(v) = &game.version {
+                                ui.label(format!("Versão: {v}"));
+                            }
+                            ui.label(
+                                RichText::new(game.path.display().to_string())
+                                    .small()
+                                    .color(MUTED),
+                            );
+                            if let Some(n) = &game.note {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(n).color(Color32::from_rgb(0xF0, 0xAD, 0x4E)),
+                                );
+                            }
                         }
-                        ui.label(
-                            RichText::new(game.path.display().to_string())
-                                .small()
-                                .color(MUTED),
-                        );
-                        if let Some(n) = &game.note {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(n).color(Color32::from_rgb(0xF0, 0xAD, 0x4E)));
-                        }
-                        ui.add_space(16.0);
+                        ui.add_space(if compact { 6.0 } else { 16.0 });
                         ui.horizontal(|ui| {
                             let jogar = egui::Button::new(
                                 RichText::new("  Jogar  ").size(20.0).color(Color32::WHITE),
@@ -1127,6 +1171,16 @@ impl App {
                         });
                     });
                 });
+                if let Some(tex) = &self.screen
+                    && self.play.is_some()
+                {
+                    ui.add_space(14.0);
+                    let size = tex.size_vec2();
+                    let scale = (ui.available_width() / size.x).min(300.0 / size.y);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::from_texture(tex).fit_to_exact_size(size * scale));
+                    });
+                }
                 match &self.play {
                     None => {}
                     Some(PlayState::Running(_)) => {
@@ -1160,7 +1214,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 egui::ScrollArea::vertical()
-                                    .max_height(240.0)
+                                    .max_height(if compact { 130.0 } else { 240.0 })
                                     .stick_to_bottom(true)
                                     .show(ui, |ui| {
                                         let text = if r.output.is_empty() {

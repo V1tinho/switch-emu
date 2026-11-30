@@ -1,14 +1,15 @@
 //! "Jogar": executa o arquivo no emulador, ou explica por que ainda não dá.
 //!
 //! - NRO (homebrew): roda sobre o kernel HLE (`emu-kernel`). O que o programa
-//!   imprimir com `svcOutputDebugString` aparece no console do launcher.
-//!   Homebrews feitos com a libnx param quando pedem serviços IPC (ainda não
-//!   implementados), e o motivo é mostrado.
+//!   imprimir com `svcOutputDebugString` aparece no console do launcher, e os
+//!   quadros que ele mostrar (vi/nvdrv) aparecem na tela enquanto ele roda.
+//!   Quando falta um serviço ou comando, a execução para e o motivo é mostrado.
 //! - NSP/XCI: exigem descriptografia com o `prod.keys` do usuário, NSO e um
 //!   kernel bem mais completo; ainda não suportado.
 
 use std::path::Path;
 
+use emu_kernel::display::Frame;
 use emu_kernel::{Process, Stop};
 
 use crate::library::{GameEntry, GameKind};
@@ -25,7 +26,13 @@ pub struct RunReport {
     /// Terminou normalmente (ExitProcess ou retorno ao loader).
     pub success: bool,
     pub instructions: u64,
+    /// Quadros mostrados na tela e o último deles.
+    pub frames: u64,
+    pub last_frame: Option<Frame>,
 }
+
+/// Instruções executadas entre duas verificações de quadro novo.
+const CHUNK: u64 = 2_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
@@ -48,41 +55,65 @@ pub fn default_sdmc() -> Option<std::path::PathBuf> {
 
 /// Executa um NRO até ele parar.
 pub fn run_nro_file(path: &Path, max_steps: u64) -> RunReport {
+    run_nro_streaming(path, max_steps, |_| {})
+}
+
+/// Executa um NRO chamando `on_frame` a cada quadro novo mostrado na tela.
+pub fn run_nro_streaming(
+    path: &Path,
+    max_steps: u64,
+    mut on_frame: impl FnMut(&Frame),
+) -> RunReport {
+    let fail = |stop: String| RunReport {
+        output: String::new(),
+        stop,
+        success: false,
+        instructions: 0,
+        frames: 0,
+        last_frame: None,
+    };
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => {
-            return RunReport {
-                output: String::new(),
-                stop: format!("não foi possível ler o arquivo: {e}"),
-                success: false,
-                instructions: 0,
-            };
-        }
+        Err(e) => return fail(format!("não foi possível ler o arquivo: {e}")),
     };
     let mut p = match Process::from_nro(&bytes) {
         Ok(p) => p,
-        Err(e) => {
-            return RunReport {
-                output: String::new(),
-                stop: e.to_string(),
-                success: false,
-                instructions: 0,
-            };
-        }
+        Err(e) => return fail(e.to_string()),
     };
     p.sdmc_root = default_sdmc();
-    let stop = p.run(max_steps);
+    let (mut executed, mut seen) = (0u64, 0u64);
+    let stop = loop {
+        let chunk = CHUNK.min(max_steps - executed);
+        let stop = p.run(chunk);
+        executed += chunk;
+        if p.display.frames_presented != seen {
+            seen = p.display.frames_presented;
+            if let Some(f) = &p.display.last_frame {
+                on_frame(f);
+            }
+        }
+        if stop != Stop::StepLimit || executed >= max_steps {
+            break stop;
+        }
+    };
     RunReport {
         success: matches!(stop, Stop::Exited | Stop::Returned { .. }),
         stop: stop.to_string(),
         output: std::mem::take(&mut p.output),
         instructions: p.ticks(),
+        frames: p.display.frames_presented,
+        last_frame: p.display.last_frame.take(),
     }
 }
 
 pub fn launch(entry: &GameEntry) -> LaunchOutcome {
+    launch_streaming(entry, |_| {})
+}
+
+/// Como [`launch`], chamando `on_frame` a cada quadro mostrado na tela.
+pub fn launch_streaming(entry: &GameEntry, on_frame: impl FnMut(&Frame)) -> LaunchOutcome {
     match entry.kind {
-        GameKind::Nro => LaunchOutcome::Ran(run_nro_file(&entry.path, MAX_STEPS)),
+        GameKind::Nro => LaunchOutcome::Ran(run_nro_streaming(&entry.path, MAX_STEPS, on_frame)),
         GameKind::Nsp | GameKind::Xci => LaunchOutcome::Unsupported {
             reason: format!(
                 "{} ainda não é suportado: só homebrew (.nro) executa por enquanto.",
@@ -90,9 +121,8 @@ pub fn launch(entry: &GameEntry) -> LaunchOutcome {
             ),
             missing: vec![
                 "Descriptografar NCA com o seu prod.keys e carregar NSO (LZ4)",
-                "Serviços IPC do Horizon (sm:, fsp-srv, hid, vi, nvdrv...)",
-                "Várias threads e sincronização",
-                "Fase 5: GPU Maxwell e janela de vídeo",
+                "Serviços de jogo (applet/am completo, hid, áudio, saves...)",
+                "Fase 5: GPU Maxwell 3D (shaders, texturas) e não só framebuffer",
                 "Fase 6: áudio",
             ],
         },
@@ -154,5 +184,21 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn frames_stream_while_running() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/homebrew/tela.nro");
+        let mut seen = Vec::new();
+        let r = run_nro_streaming(&path, MAX_STEPS, |f| seen.push((f.width, f.height)));
+        assert!(r.success, "{}", r.stop);
+        assert_eq!(r.frames, 3);
+        assert!(!seen.is_empty() && seen.iter().all(|&s| s == (320, 240)));
+        assert!(r.last_frame.is_some());
     }
 }
