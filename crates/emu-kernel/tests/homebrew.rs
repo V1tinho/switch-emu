@@ -85,3 +85,48 @@ fn sd_card_absent_is_reported_not_crash() {
         p.output
     );
 }
+
+const TELA: &[u8] = include_bytes!("../../../tests/homebrew/tela.nro");
+
+/// Mesma fórmula de `pixel()` em tests/homebrew/tela/main.c (RGBA em memória).
+fn expected_pixel(x: u32, y: u32, f: u32) -> [u8; 4] {
+    let (w, h) = (320u32, 240u32);
+    let (mut r, mut g, mut b) = (x * 255 / (w - 1), y * 255 / (h - 1), 64);
+    if (20..80).contains(&y) {
+        if (20..80).contains(&x) {
+            (r, g, b) = (255, 0, 0);
+        } else if (120..180).contains(&x) {
+            (r, g, b) = (0, 255, 0);
+        } else if (220..280).contains(&x) {
+            (r, g, b) = (0, 0, 255);
+        }
+    }
+    let mx = 20 + f * 100;
+    if (140..200).contains(&y) && x >= mx && x < mx + 60 {
+        (r, g, b) = (255, 255, 255);
+    }
+    [r as u8, g as u8, b as u8, 255]
+}
+
+/// Etapa 2: a pilha de display da libnx (vi, binder, nvdrv/nvmap, framebuffer
+/// block-linear) entrega quadros, e o emulador mostra exatamente o que foi desenhado.
+#[test]
+fn display_stack_presents_exact_frames() {
+    let mut p = Process::from_nro(TELA).expect("NRO válido");
+    let stop = p.run(100_000_000);
+    assert_eq!(stop, Stop::Exited, "saída até aqui:\n{}", p.output);
+    assert!(p.output.ends_with("RESULTADO: OK\n"), "{}", p.output);
+    assert_eq!(p.display.frames_presented, 3);
+    let frame = p.display.last_frame.as_ref().expect("um quadro");
+    assert_eq!((frame.width, frame.height), (320, 240));
+    let mut wrong = 0;
+    for y in 0..240 {
+        for x in 0..320 {
+            let i = ((y * 320 + x) * 4) as usize;
+            if frame.rgba[i..i + 4] != expected_pixel(x, y, 2) {
+                wrong += 1;
+            }
+        }
+    }
+    assert_eq!(wrong, 0, "pixels diferentes do esperado");
+}

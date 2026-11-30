@@ -29,6 +29,9 @@ enum Cmd {
         /// Pasta do computador usada como cartão SD (sdmc:/).
         #[arg(long)]
         sdmc: Option<PathBuf>,
+        /// Salva o último quadro mostrado na tela neste arquivo PNG.
+        #[arg(long)]
+        screenshot: Option<PathBuf>,
     },
     /// Executa um binário AArch64 "cru" (flat) usando syscalls fake no estilo Linux.
     ///
@@ -66,6 +69,7 @@ fn main() -> Result<ExitCode> {
             max_steps,
             verbose,
             sdmc,
+            screenshot,
         } => {
             let bytes =
                 std::fs::read(&file).with_context(|| format!("lendo {}", file.display()))?;
@@ -79,6 +83,24 @@ fn main() -> Result<ExitCode> {
                 }
             }
             eprintln!("[switch-emu] {stop} após {} instruções", p.ticks());
+            if p.display.frames_presented > 0 {
+                eprintln!(
+                    "[switch-emu] {} quadro(s) mostrados na tela",
+                    p.display.frames_presented
+                );
+            }
+            if let Some(path) = screenshot {
+                match &p.display.last_frame {
+                    Some(f) => {
+                        image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
+                            .context("quadro com tamanho inconsistente")?
+                            .save(&path)
+                            .with_context(|| format!("salvando {}", path.display()))?;
+                        eprintln!("[switch-emu] último quadro salvo em {}", path.display());
+                    }
+                    None => eprintln!("[switch-emu] nenhum quadro foi mostrado; nada a salvar"),
+                }
+            }
             Ok(match stop {
                 emu_kernel::Stop::Exited | emu_kernel::Stop::Returned { .. } => ExitCode::SUCCESS,
                 _ => ExitCode::FAILURE,

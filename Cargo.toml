@@ -22,3 +22,13 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# O interpretador é o caminho quente: mesmo em debug/testes, compila otimizado.
+[profile.dev.package.emu-cpu]
+opt-level = 3
+
+[profile.dev.package.emu-mem]
+opt-level = 3
+
+[profile.dev.package.emu-gpu]
+opt-level = 3
