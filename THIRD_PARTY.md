@@ -36,6 +36,7 @@ podem ser incorporados num projeto GPL-3.0-or-later.
 |---|---|
 | `crates/emu-kernel/src/lib.rs` (ArbitrateLock/Unlock, WaitProcessWideKeyAtomic, SignalProcessWideKey) | Eden `src/core/hle/kernel/k_condition_variable.cpp` (GPL-3.0-or-later) |
 | `crates/emu-kernel/src/services/sm.rs` (tabela de comandos e códigos de erro) | Eden `src/core/hle/service/sm/sm.cpp` (GPL-3.0-or-later) |
+| `crates/emu-kernel/src/services/fs.rs` (códigos de erro, DirectoryEntry, regras de modo de abertura) | Eden `src/core/file_sys/errors.h`, `fs_directory.h`, `fs_file.h` (GPL-3.0-or-later) |
 | `crates/emu-kernel/src/services/set.rs` | Eden `src/core/hle/service/set/settings_server.cpp`, `settings_types.h` (GPL-3.0-or-later) |
 
 ## libnx — ISC

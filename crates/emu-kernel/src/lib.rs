@@ -306,6 +306,8 @@ pub struct Process {
     resched: bool,
     run_seq: u64,
     pub stats: Stats,
+    /// Pasta do computador que faz o papel do cartão SD (`None` = sem cartão).
+    pub sdmc_root: Option<std::path::PathBuf>,
 }
 
 /// Uma entrada `ConfigEntry` da libnx: `u32 Key; u32 Flags; u64 Value[2]`.
@@ -375,6 +377,7 @@ impl Process {
             resched: false,
             run_seq: 0,
             stats: Stats::default(),
+            sdmc_root: None,
         };
         let main = p.add_thread(cpu, 0x2C, TLS_ADDR);
         p.threads[main].state = ThreadState::Runnable;

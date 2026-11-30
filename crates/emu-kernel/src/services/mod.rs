@@ -4,6 +4,7 @@
 //! e preenche a resposta. Comandos desconhecidos param a emulação com uma
 //! mensagem clara (em vez de responder "ok" e esconder o problema).
 
+pub mod fs;
 pub mod set;
 pub mod sm;
 pub mod time;
@@ -55,6 +56,7 @@ pub const fn make_result(module: u32, description: u32) -> u32 {
 pub fn create(name: &str) -> Option<Box<dyn Service>> {
     Some(match name {
         "set" => Box::new(set::Settings),
+        "fsp-srv" => Box::new(fs::FileSystemProxy),
         "time:u" => Box::new(time::StaticService::new("time:u")),
         "time:a" => Box::new(time::StaticService::new("time:a")),
         "time:s" => Box::new(time::StaticService::new("time:s")),
