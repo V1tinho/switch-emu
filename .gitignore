@@ -1,0 +1,14 @@
+/target
+*.swp
+.DS_Store
+
+# Nunca versionar chaves, firmware ou dumps (ver CLAUDE.md)
+*.keys
+*.nsp
+*.xci
+*.nca
+*.nsz
+*.xcz
+
+# Saídas de build dos programas de teste AArch64
+tests/asm/build/

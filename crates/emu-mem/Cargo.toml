@@ -1,0 +1,12 @@
+[package]
+name = "emu-mem"
+description = "Espaço de endereçamento virtual (Fase 2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
