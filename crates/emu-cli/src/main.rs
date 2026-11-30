@@ -26,6 +26,9 @@ enum Cmd {
         /// Mostra também os eventos do kernel.
         #[arg(long)]
         verbose: bool,
+        /// Pasta do computador usada como cartão SD (sdmc:/).
+        #[arg(long)]
+        sdmc: Option<PathBuf>,
     },
     /// Executa um binário AArch64 "cru" (flat) usando syscalls fake no estilo Linux.
     ///
@@ -62,10 +65,12 @@ fn main() -> Result<ExitCode> {
             file,
             max_steps,
             verbose,
+            sdmc,
         } => {
             let bytes =
                 std::fs::read(&file).with_context(|| format!("lendo {}", file.display()))?;
             let mut p = emu_kernel::Process::from_nro(&bytes)?;
+            p.sdmc_root = sdmc;
             let stop = p.run(max_steps);
             print!("{}", p.output);
             if verbose {

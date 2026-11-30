@@ -32,3 +32,4 @@ build() {
 
 build ola-mundo "Olá Mundo (switch-emu)" "switch-emu" "1.0" 3DA5FF
 build ipc-threads "Teste de IPC e threads" "switch-emu" "1.0" 9B59B6 libnx
+build servicos "Teste de time e cartão SD" "switch-emu" "1.0" 1ABC9C libnx

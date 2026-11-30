@@ -49,3 +49,39 @@ fn ipc_and_threads_with_libnx_code() {
     assert!(p.stats.condvar_waits > 0, "{:?}", p.stats);
     assert!(p.stats.context_switches > 10, "{:?}", p.stats);
 }
+
+const SERVICOS: &[u8] = include_bytes!("../../../tests/homebrew/servicos.nro");
+
+/// Etapa 1: time (IPC e memória compartilhada) e fsp-srv (cartão SD = pasta do PC).
+#[test]
+fn time_and_sd_card_services() {
+    let sd = std::env::temp_dir().join(format!("switch-emu-sdmc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sd);
+    let mut p = Process::from_nro(SERVICOS).expect("NRO válido");
+    p.sdmc_root = Some(sd.clone());
+    let stop = p.run(50_000_000);
+    assert_eq!(stop, Stop::Exited, "saída até aqui:\n{}", p.output);
+    assert!(p.output.ends_with("RESULTADO: OK\n"), "{}", p.output);
+    assert!(!p.output.contains("FALHA"), "{}", p.output);
+    assert!(
+        p.output
+            .contains("conteúdo lido = conteúdo escrito: Olá, cartão SD!")
+    );
+    assert!(p.output.contains("1 entrada: nota.txt (18 bytes)"));
+    // O homebrew apaga o que criou; nada pode ter escapado da pasta do SD.
+    assert!(sd.is_dir());
+    assert!(!sd.join("switch-emu-teste").exists());
+    assert!(!sd.parent().unwrap().join("fora.txt").exists());
+    let _ = std::fs::remove_dir_all(&sd);
+}
+
+#[test]
+fn sd_card_absent_is_reported_not_crash() {
+    let mut p = Process::from_nro(SERVICOS).expect("NRO válido");
+    assert_eq!(p.run(50_000_000), Stop::Exited);
+    assert!(
+        p.output.contains("FALHA OpenSdCardFileSystem"),
+        "{}",
+        p.output
+    );
+}
