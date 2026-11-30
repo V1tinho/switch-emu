@@ -752,6 +752,12 @@ version = "0.1.0"
 [[package]]
 name = "emu-kernel"
 version = "0.1.0"
+dependencies = [
+ "emu-cpu",
+ "emu-loader",
+ "emu-mem",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "emu-loader"

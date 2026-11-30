@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+emu-cpu.workspace = true
+emu-loader.workspace = true
+emu-mem.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
