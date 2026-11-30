@@ -33,6 +33,18 @@ pub enum Instr {
         shift: ShiftType,
         amount: u8,
     },
+    /// B / BL: desvio relativo ao PC (±128 MiB). `offset` já em bytes.
+    B { link: bool, offset: i64 },
+    /// BR / BLR / RET: desvio para o endereço em Xn.
+    BranchReg { kind: BranchRegKind, rn: u8 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchRegKind {
+    Br,
+    Blr,
+    /// Igual a BR na execução; só muda a dica para o preditor de retorno.
+    Ret,
 }
 
 /// Uma entrada da tabela de decodificação.
@@ -81,6 +93,38 @@ pub static TABLE: &[Entry] = &[
         name: "ADD/SUB (shifted reg)",
         decode: dec_addsub_shifted,
     },
+    // C4.1.89 Unconditional branch (immediate): op 00101 imm26
+    Entry {
+        mask: 0xFC00_0000,
+        pattern: 0x1400_0000,
+        name: "B",
+        decode: dec_b,
+    },
+    Entry {
+        mask: 0xFC00_0000,
+        pattern: 0x9400_0000,
+        name: "BL",
+        decode: dec_b,
+    },
+    // C4.1.89 Unconditional branch (register): 1101011 opc 11111 000000 Rn 00000
+    Entry {
+        mask: 0xFFFF_FC1F,
+        pattern: 0xD61F_0000,
+        name: "BR",
+        decode: dec_branch_reg,
+    },
+    Entry {
+        mask: 0xFFFF_FC1F,
+        pattern: 0xD63F_0000,
+        name: "BLR",
+        decode: dec_branch_reg,
+    },
+    Entry {
+        mask: 0xFFFF_FC1F,
+        pattern: 0xD65F_0000,
+        name: "RET",
+        decode: dec_branch_reg,
+    },
 ];
 
 fn dec_movz(insn: u32) -> Option<Instr> {
@@ -126,6 +170,32 @@ fn dec_addsub_shifted(insn: u32) -> Option<Instr> {
         rm: reg(insn, 16),
         shift,
         amount: amount as u8,
+    })
+}
+
+/// Estende o sinal de um campo de `len` bits.
+#[inline]
+fn sign_extend(val: u32, len: u32) -> i64 {
+    let shift = 64 - len;
+    ((val as i64) << shift) >> shift
+}
+
+fn dec_b(insn: u32) -> Option<Instr> {
+    Some(Instr::B {
+        link: bit(insn, 31),
+        offset: sign_extend(bits(insn, 0, 26), 26) * 4,
+    })
+}
+
+fn dec_branch_reg(insn: u32) -> Option<Instr> {
+    let kind = match bits(insn, 21, 2) {
+        0 => BranchRegKind::Br,
+        1 => BranchRegKind::Blr,
+        _ => BranchRegKind::Ret,
+    };
+    Some(Instr::BranchReg {
+        kind,
+        rn: reg(insn, 5),
     })
 }
 
@@ -283,6 +353,66 @@ mod tests {
         assert_eq!(decode(0x8BC2_0020), None);
         // imm6 >= 32 com sf=0 é reservado: add w0, w1, w2, lsl #32
         assert_eq!(decode(0x0B02_8020), None);
+    }
+
+    #[test]
+    fn branches_imm() {
+        // b #8
+        assert_eq!(
+            decode(0x1400_0002),
+            Some(Instr::B {
+                link: false,
+                offset: 8
+            })
+        );
+        // b #-4
+        assert_eq!(
+            decode(0x17FF_FFFF),
+            Some(Instr::B {
+                link: false,
+                offset: -4
+            })
+        );
+        // bl #16
+        assert_eq!(
+            decode(0x9400_0004),
+            Some(Instr::B {
+                link: true,
+                offset: 16
+            })
+        );
+        // limites: imm26 = 0x2000000 → -128 MiB
+        assert_eq!(
+            decode(0x1600_0000),
+            Some(Instr::B {
+                link: false,
+                offset: -(128 << 20)
+            })
+        );
+    }
+
+    #[test]
+    fn branches_reg() {
+        use BranchRegKind::*;
+        // ret, ret x5, br x3, blr x4
+        assert_eq!(
+            decode(0xD65F_03C0),
+            Some(Instr::BranchReg { kind: Ret, rn: 30 })
+        );
+        assert_eq!(
+            decode(0xD65F_00A0),
+            Some(Instr::BranchReg { kind: Ret, rn: 5 })
+        );
+        assert_eq!(
+            decode(0xD61F_0060),
+            Some(Instr::BranchReg { kind: Br, rn: 3 })
+        );
+        assert_eq!(
+            decode(0xD63F_0080),
+            Some(Instr::BranchReg { kind: Blr, rn: 4 })
+        );
+        // RETAA (PAC, ARMv8.3) não é aceito como RET: bits 11..10 != 0
+        assert_eq!(decode(0xD65F_0BFF), None);
     }
 
     #[test]
