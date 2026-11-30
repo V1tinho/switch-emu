@@ -27,3 +27,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y qemu-user clang lld llvm
       - run: tests/asm/compare_qemu.sh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --release -p emu-frontend -p emu-cli
+      - name: Montar pacote
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg/switch-emu-windows/homebrew | Out-Null
+          Copy-Item target/release/emu-frontend.exe pkg/switch-emu-windows/switch-emu-launcher.exe
+          Copy-Item target/release/switch-emu.exe pkg/switch-emu-windows/switch-emu.exe
+          Copy-Item tests/homebrew/ola-mundo.nro pkg/switch-emu-windows/homebrew/
+          ./pkg/switch-emu-windows/switch-emu.exe run-nro pkg/switch-emu-windows/homebrew/ola-mundo.nro
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switch-emu-windows
+          path: pkg/switch-emu-windows

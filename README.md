@@ -10,9 +10,9 @@ Emulador **clean-room** de Nintendo Switch 1 (Tegra X1 / Cortex-A57 / AArch64), 
 | Crate        | Papel                                          | Status        |
 |--------------|------------------------------------------------|---------------|
 | `emu-cpu`    | Interpretador AArch64                          | Fase 1        |
-| `emu-mem`    | Memória virtual paginada (4 KiB, R/W/X)        | Fase 2        |
-| `emu-loader` | NRO / NSO (LZ4)                                | Fase 3        |
-| `emu-kernel` | HLE do Horizon (SVCs, IPC)                     | Fase 4        |
+| `emu-mem`    | Memória virtual paginada (4 KiB, R/W/X)        | pronto        |
+| `emu-loader` | NRO (pronto), NSO (falta)                      | parcial       |
+| `emu-kernel` | HLE do Horizon (SVCs básicas; IPC falta)       | parcial       |
 | `emu-gpu`    | GPU Maxwell → Vulkan                           | futuro        |
 | `emu-cli`    | Binário `switch-emu`                           | —             |
 | `emu-frontend` | Launcher gráfico (biblioteca + controle)     | em andamento  |
@@ -59,34 +59,41 @@ cargo run --release -p emu-frontend
   | View | tela cheia |
 
   Teclado: setas, Enter, Esc, Q/E, Delete, F5 e F11.
-- **Jogar:** ainda não abre nada, porque o emulador só tem a CPU. O launcher mostra quais fases faltam.
+- **Jogar:** executa homebrews `.nro` no kernel HLE e mostra o que eles imprimem. NSP/XCI ainda não.
 
 ## Status
 
-- [x] Fase 0: workspace, CI (fmt, clippy, test, comparação com qemu)
-- [x] Launcher: biblioteca, homebrew do GitHub, controle do Xbox One (adiantado da Fase 6)
-- [ ] Fase 3 (parcial): metadados de NRO e NACP já são lidos; falta carregar e executar
-- [x] Fase 1: CPU AArch64, parte inteira. **Critério de pronto atingido:** `tests/asm/fib.s`
-      (assembly) e `tests/asm/fib_c.c` (C com `clang -O2`) calculam Fibonacci e imprimem via
-      syscall fake, com saída idêntica à do `qemu-aarch64`. O `fib.s` também roda dentro do `cargo test`.
-  - [x] Estado: X0–X30, SP, PC, NZCV, V0–V31
-  - [x] Decoder por tabela máscara/padrão, com teste de que nenhuma entrada se sobrepõe a outra
-  - [x] Move wide: `MOVZ`, `MOVN`, `MOVK`
-  - [x] Aritmética: `ADD`/`ADDS`/`SUB`/`SUBS` (imediato, shifted e extended register)
-  - [x] Lógicas: `AND`/`ORR`/`EOR`/`BIC`/`ORN`/`EON`/`ANDS`/`BICS` (registrador e imediato bitmask)
-  - [x] Shifts e bitfield: `SBFM`/`BFM`/`UBFM` (e os aliases `LSL`/`LSR`/`ASR`/`UBFX`/`SBFX`/`BFI`/`UXT*`/`SXT*`),
-        `EXTR`/`ROR`, `LSLV`/`LSRV`/`ASRV`/`RORV`
-  - [x] Desvios: `B`, `BL`, `BR`, `BLR`, `RET`, `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`
-  - [x] Condicionais: `CSEL`/`CSINC`/`CSINV`/`CSNEG` (e `CSET`/`CINC`/`CNEG`), `CCMP`/`CCMN`
-  - [x] Load/store: `LDR`/`STR` B/H/W/X, `LDRSB`/`LDRSH`/`LDRSW`; offset imediato, `LDUR`/`STUR`,
-        pré/pós-índice, literal e offset em registrador; `LDP`/`STP`/`LDPSW`; `PRFM` como NOP
-  - [x] `ADR`/`ADRP`
-  - [x] `MUL`/`MADD`/`MSUB`, `SMULL`/`UMULL`/`*MADDL`/`*MSUBL`, `SMULH`/`UMULH`, `UDIV`/`SDIV`
-  - [x] `SVC` (trap para o chamador) e hints (`NOP`, `YIELD`, BTI/PAC) como NOP
-  - [ ] FP/SIMD básico (V0–V31 existem, mas nenhuma instrução os usa)
-  - [ ] Faltam para homebrew de verdade (Fases 3–4): `MRS`/`MSR` (`TPIDRRO_EL0` para TLS, `CNTVCT_EL0`),
-        exclusivos `LDXR`/`STXR`/`LDAXR`/`STLXR` (mutex), barreiras (`DMB`/`DSB`/`ISB`), `CLZ`/`RBIT`/`REV`,
-        `ADC`/`SBC`, `LDTR`/`STTR`
+- [x] Fase 0: workspace, CI (Linux, comparação com qemu e Windows)
+- [x] Fase 1: CPU AArch64, parte inteira (FP/SIMD ainda não)
+- [x] Fase 2: memória virtual com páginas de 4 KiB, permissões R/W/X, faults tratáveis (`emu-mem`)
+- [x] Fase 3 (NRO): metadados (ícone/NACP) e carregamento com permissões por segmento (`emu-loader`)
+  - [ ] NSO (LZ4), NSP/XCI (exigem o `prod.keys` do usuário)
+- [x] Fase 4 (básico): kernel HLE com uma thread e as SVCs de memória, info, log e saída (`emu-kernel`).
+      **Critério de pronto atingido:** `tests/homebrew/ola-mundo.nro` imprime no log.
+  - [ ] Threads, sincronização de verdade, IPC e serviços (`sm:`, `fsp-srv`, `hid`, `vi`, `nvdrv`...)
+- [ ] Fase 5: GPU/vídeo (não iniciada)
+- [ ] Fase 6: áudio (não iniciado); controle do Xbox One já funciona no launcher
+- [x] Launcher: biblioteca, homebrew do GitHub, controle, "Jogar" executa NROs e mostra o console
+
+### Executar um homebrew
+
+```bash
+cargo run --release -p emu-cli -- run-nro tests/homebrew/ola-mundo.nro --verbose
+```
+
+Homebrews feitos com a libnx ainda param cedo: a libnx pede serviços IPC (`sm:`) logo na
+inicialização. O emulador para e diz exatamente o que faltou.
+
+### Homebrew de teste
+
+`tests/homebrew/ola-mundo/` tem um homebrew em C sem libnx (`crt0.s` próprio, só SVCs).
+`tests/homebrew/build.sh` compila com clang e empacota com `mknro.py` (ícone + NACP).
+
+### Windows
+
+O CI gera o pacote `switch-emu-windows` (launcher, CLI e o homebrew de teste) a cada push.
+Para compilar do Linux: `cargo build --release --target x86_64-pc-windows-gnu -p emu-frontend -p emu-cli`
+(precisa de `gcc-mingw-w64-x86-64`).
 
 ## O que aprendi até aqui (Fase 1)
 
