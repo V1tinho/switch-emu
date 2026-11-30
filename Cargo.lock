@@ -131,6 +131,9 @@ version = "0.1.0"
 [[package]]
 name = "emu-loader"
 version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "emu-mem"
