@@ -19,6 +19,8 @@ pub enum LoadError {
     Nro(#[from] NroError),
     #[error("segmento {name} não está alinhado a 4 KiB ou fora de ordem")]
     BadSegment { name: &'static str },
+    #[error("NRO sem código, ou com tamanho ({size:#x}) maior que os segmentos declarados")]
+    BadSize { size: u32 },
     #[error("erro ao mapear memória: {0}")]
     Map(#[from] MemError),
 }
@@ -56,6 +58,11 @@ pub fn load_nro(file: &[u8], mem: &mut AddressSpace, base: u64) -> Result<Loaded
         "data",
         h.ro.file_offset as u64 + align_up(h.ro.size as u64),
     )?;
+
+    let mapped_end = h.data.file_offset as u64 + align_up(h.data.size as u64 + h.bss_size as u64);
+    if h.text.size == 0 || h.size as u64 > mapped_end {
+        return Err(LoadError::BadSize { size: h.size });
+    }
 
     let text = (base, align_up(h.text.size as u64));
     let ro = (base + h.ro.file_offset as u64, align_up(h.ro.size as u64));
@@ -156,6 +163,35 @@ mod tests {
         assert!(!m.is_mapped(BASE + 0x4000));
         assert_eq!(m.query(BASE).state, MemState::CodeStatic);
         assert_eq!(m.query(BASE + 0x2000).state, MemState::CodeMutable);
+    }
+
+    #[test]
+    fn rejects_nro_whose_size_is_not_covered_by_segments() {
+        // Cabeçalho válido, mas todos os segmentos vazios (só metadados).
+        let mut f = sample();
+        for off in (0x20..0x3C).step_by(4) {
+            f[off..off + 4].copy_from_slice(&0u32.to_le_bytes());
+        }
+        let mut m = AddressSpace::new();
+        assert_eq!(
+            load_nro(&f, &mut m, BASE),
+            Err(LoadError::BadSize { size: 0x2800 })
+        );
+        assert_eq!(m.mapped_bytes(), 0);
+        // Tamanho declarado além do fim de data + bss.
+        let mut f = sample();
+        f[0x34..0x38].copy_from_slice(&0x100u32.to_le_bytes()); // data = 0x100
+        f[0x38..0x3C].copy_from_slice(&0u32.to_le_bytes()); // sem bss
+        assert!(
+            load_nro(&f, &mut AddressSpace::new(), BASE).is_ok(),
+            "0x2800 <= 0x3000"
+        );
+        f[0x18..0x1C].copy_from_slice(&0x3800u32.to_le_bytes());
+        f.resize(0x3800, 0);
+        assert_eq!(
+            load_nro(&f, &mut AddressSpace::new(), BASE),
+            Err(LoadError::BadSize { size: 0x3800 })
+        );
     }
 
     #[test]

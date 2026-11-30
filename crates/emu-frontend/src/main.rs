@@ -1,3 +1,6 @@
+// No Windows, abre só a janela (sem console junto).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! Interface do launcher (egui). Toda a navegação funciona com o controle do
 //! Xbox One (ou outro reconhecido pelo `gilrs`), com o teclado ou com o mouse.
 //!
@@ -57,6 +60,14 @@ enum ReleaseState {
 enum Job {
     Release(String, Result<Release, String>),
     Downloaded(Result<PathBuf, String>),
+    Launched(u64, LaunchOutcome),
+}
+
+/// Execução disparada por "Jogar".
+enum PlayState {
+    /// Rodando numa thread; o número identifica esta execução.
+    Running(u64),
+    Done(LaunchOutcome),
 }
 
 /// Uma linha da aba de homebrew: o projeto ou um arquivo da release dele.
@@ -76,7 +87,8 @@ struct App {
     scroll_to_sel: bool,
     cols: usize,
     detail: Option<usize>,
-    outcome: Option<LaunchOutcome>,
+    play: Option<PlayState>,
+    run_id: u64,
     sel_row: usize,
     new_source: String,
     releases: HashMap<String, ReleaseState>,
@@ -94,6 +106,7 @@ struct App {
     fullscreen: bool,
     script: VecDeque<Nav>,
     screenshot: Option<PathBuf>,
+    screenshot_requested: bool,
     frame: u64,
 }
 
@@ -101,7 +114,18 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_style(&cc.egui_ctx);
         let cfg_path = Config::default_path();
-        let cfg = cfg_path.as_deref().map(Config::load).unwrap_or_default();
+        let mut cfg = cfg_path.as_deref().map(Config::load).unwrap_or_default();
+        // Primeira execução: usa a pasta "homebrew" ao lado do executável, se houver
+        // (o pacote para Windows traz um homebrew de exemplo nela).
+        let mut first_run_folder = false;
+        if cfg.folders.is_empty()
+            && let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|e| Some(e.parent()?.join("homebrew")))
+            && dir.is_dir()
+        {
+            first_run_folder = cfg.add_folder(dir);
+        }
         let (jobs_tx, jobs_rx) = channel();
         let script = std::env::var("SWITCH_EMU_SCRIPT")
             .unwrap_or_default()
@@ -118,7 +142,8 @@ impl App {
             scroll_to_sel: true,
             cols: 1,
             detail: None,
-            outcome: None,
+            play: None,
+            run_id: 0,
             sel_row: 0,
             new_source: String::new(),
             releases: HashMap::new(),
@@ -136,8 +161,12 @@ impl App {
             fullscreen: false,
             script,
             screenshot: std::env::var_os("SWITCH_EMU_SCREENSHOT").map(PathBuf::from),
+            screenshot_requested: false,
             frame: 0,
         };
+        if first_run_folder {
+            app.save();
+        }
         if app.screenshot.is_none() {
             for repo in app.cfg.sources.clone() {
                 app.fetch_release(&repo, &cc.egui_ctx);
@@ -216,6 +245,11 @@ impl App {
                 Job::Release(repo, Err(e)) => {
                     self.releases.insert(repo, ReleaseState::Failed(e));
                 }
+                Job::Launched(id, outcome) => {
+                    if matches!(self.play, Some(PlayState::Running(r)) if r == id) {
+                        self.play = Some(PlayState::Done(outcome));
+                    }
+                }
                 Job::Downloaded(r) => {
                     self.downloading = false;
                     match r {
@@ -228,6 +262,37 @@ impl App {
                 }
             }
         }
+    }
+
+    /// "Jogar": executa numa thread para a interface não travar.
+    fn start_play(&mut self, idx: usize, ctx: &egui::Context) {
+        if matches!(self.play, Some(PlayState::Running(_))) {
+            return;
+        }
+        let Some(entry) = self.games.get(idx).cloned() else {
+            return;
+        };
+        self.run_id += 1;
+        let (id, tx, ctx) = (self.run_id, self.jobs_tx.clone(), ctx.clone());
+        self.play = Some(PlayState::Running(id));
+        std::thread::spawn(move || {
+            // Um bug no emulador não pode deixar a interface esperando para sempre.
+            let outcome = std::panic::catch_unwind(|| launch(&entry)).unwrap_or_else(|e| {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                LaunchOutcome::Ran(emu_frontend::launch::RunReport {
+                    output: String::new(),
+                    stop: format!("erro interno do emulador: {msg}"),
+                    success: false,
+                    instructions: 0,
+                })
+            });
+            let _ = tx.send(Job::Launched(id, outcome));
+            ctx.request_repaint();
+        });
     }
 
     fn homebrew_rows(&self) -> Vec<Row> {
@@ -351,12 +416,10 @@ impl App {
         // Janela de detalhes aberta.
         if let Some(i) = self.detail {
             match nav {
-                Nav::Confirm if self.outcome.is_none() => {
-                    self.outcome = self.games.get(i).map(launch);
-                }
-                Nav::Back | Nav::Confirm => {
+                Nav::Confirm => self.start_play(i, ctx),
+                Nav::Back => {
                     self.detail = None;
-                    self.outcome = None;
+                    self.play = None;
                 }
                 _ => {}
             }
@@ -367,7 +430,7 @@ impl App {
             Tab::Library => match nav {
                 Nav::Confirm if !self.games.is_empty() => {
                     self.detail = Some(self.sel_game);
-                    self.outcome = None;
+                    self.play = None;
                 }
                 _ => self.sel_game = move_in_grid(self.sel_game, self.games.len(), self.cols, nav),
             },
@@ -546,7 +609,7 @@ impl App {
                             if r.clicked() {
                                 self.sel_game = i;
                                 self.detail = Some(i);
-                                self.outcome = None;
+                                self.play = None;
                             }
                             if selected && self.scroll_to_sel {
                                 r.scroll_to_me(None);
@@ -796,8 +859,11 @@ impl eframe::App for App {
 
         if let Some(path) = &self.screenshot
             && self.script.is_empty()
-            && self.frame == 30
+            && self.frame >= 30
+            && !self.screenshot_requested
+            && !matches!(self.play, Some(PlayState::Running(_)))
         {
+            self.screenshot_requested = true;
             let (path, ctx2) = (path.clone(), ctx.clone());
             ctx.request_screenshot(move |img| {
                 let [w, h] = img.size;
@@ -1061,22 +1127,73 @@ impl App {
                         });
                     });
                 });
-                if let Some(LaunchOutcome::Unsupported { reason, missing }) = &self.outcome {
-                    ui.add_space(18.0);
-                    ui.separator();
-                    ui.label(RichText::new(reason).color(Color32::from_rgb(0xF0, 0xAD, 0x4E)));
-                    ui.label(RichText::new("O que falta no emulador:").color(MUTED));
-                    for m in missing {
-                        ui.label(format!("  • {m}"));
+                match &self.play {
+                    None => {}
+                    Some(PlayState::Running(_)) => {
+                        ui.add_space(18.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Executando no emulador...");
+                        });
+                    }
+                    Some(PlayState::Done(LaunchOutcome::Ran(r))) => {
+                        ui.add_space(18.0);
+                        ui.separator();
+                        let (color, title) = if r.success {
+                            (Color32::from_rgb(0x5C, 0xD6, 0x7A), "Executado")
+                        } else {
+                            (Color32::from_rgb(0xF0, 0xAD, 0x4E), "Parou")
+                        };
+                        ui.label(RichText::new(format!("{title}: {}", r.stop)).color(color));
+                        ui.label(
+                            RichText::new(format!("{} instruções executadas", r.instructions))
+                                .small()
+                                .color(MUTED),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Console (svcOutputDebugString)").color(MUTED));
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(0x0C, 0x0E, 0x12))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .max_height(240.0)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        let text = if r.output.is_empty() {
+                                            "(o programa não imprimiu nada)"
+                                        } else {
+                                            r.output.as_str()
+                                        };
+                                        ui.label(
+                                            RichText::new(text)
+                                                .monospace()
+                                                .size(14.0)
+                                                .color(Color32::from_rgb(0xD8, 0xDE, 0xE9)),
+                                        );
+                                    });
+                            });
+                    }
+                    Some(PlayState::Done(LaunchOutcome::Unsupported { reason, missing })) => {
+                        ui.add_space(18.0);
+                        ui.separator();
+                        ui.label(RichText::new(reason).color(Color32::from_rgb(0xF0, 0xAD, 0x4E)));
+                        ui.label(RichText::new("O que falta no emulador:").color(MUTED));
+                        for m in missing {
+                            ui.label(format!("  • {m}"));
+                        }
                     }
                 }
             });
         if play {
-            self.outcome = Some(launch(&game));
+            self.start_play(i, ctx);
         }
         if close || resp.should_close() {
             self.detail = None;
-            self.outcome = None;
+            self.play = None;
         }
     }
 }
