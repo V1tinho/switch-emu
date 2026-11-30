@@ -69,9 +69,19 @@ cargo run --release -p emu-frontend
 - [x] Fase 2: memória virtual com páginas de 4 KiB, permissões R/W/X, faults tratáveis (`emu-mem`)
 - [x] Fase 3 (NRO): metadados (ícone/NACP) e carregamento com permissões por segmento (`emu-loader`)
   - [ ] NSO (LZ4), NSP/XCI (exigem o `prod.keys` do usuário)
-- [x] Fase 4 (básico): kernel HLE com uma thread e as SVCs de memória, info, log e saída (`emu-kernel`).
+- [x] Fase 4 (básico): kernel HLE e SVCs de memória, info, log e saída (`emu-kernel`).
       **Critério de pronto atingido:** `tests/homebrew/ola-mundo.nro` imprime no log.
-  - [ ] Threads, sincronização de verdade, IPC e serviços (`sm:`, `fsp-srv`, `hid`, `vi`, `nvdrv`...)
+- [ ] Etapa 1 (homebrew com libnx), em andamento:
+  - [x] Várias threads, escalonador por prioridade, sono e relógio
+  - [x] Mutex e variável de condição (ArbitrateLock/WaitProcessWideKeyAtomic, semântica do Eden),
+        eventos, WaitSynchronization com timeout e cancelamento
+  - [x] IPC CMIF: requisições, controle, domínios (inclusive clones), buffers A/B/X/C, handles
+  - [x] Memória compartilhada (svcMapSharedMemory)
+  - [x] Serviços: `sm:`, `set`, `time:u/a/s` (fuso fixo de São Paulo), `fsp-srv` (cartão SD = pasta do PC)
+  - [x] Testado com código da própria libnx (`tests/homebrew/ipc-threads`, `tests/homebrew/servicos`)
+  - [ ] `hid`, `applet`/`am` completos, `set:sys`, RomFS e saves
+  - [ ] Rodar um homebrew real compilado com o devkitPro (não dá para baixar o toolchain deste
+        ambiente: o servidor do devkitPro recusa downloads automatizados)
 - [ ] Fase 5: GPU/vídeo (não iniciada)
 - [ ] Fase 6: áudio (não iniciado); controle do Xbox One já funciona no launcher
 - [x] Launcher: biblioteca, homebrew do GitHub, controle, "Jogar" executa NROs e mostra o console

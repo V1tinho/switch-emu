@@ -38,6 +38,14 @@ pub enum LaunchOutcome {
     },
 }
 
+/// Pasta usada como cartão SD: `SWITCH_EMU_SDMC`, ou `sdmc` nos dados do app.
+pub fn default_sdmc() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("SWITCH_EMU_SDMC") {
+        return Some(p.into());
+    }
+    directories::ProjectDirs::from("", "", "switch-emu").map(|d| d.data_dir().join("sdmc"))
+}
+
 /// Executa um NRO até ele parar.
 pub fn run_nro_file(path: &Path, max_steps: u64) -> RunReport {
     let bytes = match std::fs::read(path) {
@@ -62,6 +70,7 @@ pub fn run_nro_file(path: &Path, max_steps: u64) -> RunReport {
             };
         }
     };
+    p.sdmc_root = default_sdmc();
     let stop = p.run(max_steps);
     RunReport {
         success: matches!(stop, Stop::Exited | Stop::Returned { .. }),
