@@ -1,0 +1,22 @@
+[package]
+name = "emu-frontend"
+description = "Launcher gráfico (biblioteca, homebrew, controle)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories = "6.0.0"
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+emu-loader.workspace = true
+gilrs = "0.11.2"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror.workspace = true
+ureq = { version = "3.5.2", features = ["json"] }
+
+[lints]
+workspace = true
