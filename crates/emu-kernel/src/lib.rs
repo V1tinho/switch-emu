@@ -11,6 +11,7 @@
 //! número de instruções executadas (o mesmo contador de CNTVCT_EL0); quando
 //! todas as threads esperam com prazo, o relógio avança até o prazo mais próximo.
 
+pub mod display;
 pub mod ipc;
 pub mod services;
 
@@ -240,6 +241,8 @@ enum KObject {
     Thread(usize),
     Session(u32),
     SharedMemory(usize),
+    /// Memória de transferência (svcCreateTransferMemory): endereço e tamanho.
+    TransferMemory(u64, u64),
     ReadableEvent(usize),
     WritableEvent(usize),
 }
@@ -308,6 +311,9 @@ pub struct Process {
     pub stats: Stats,
     /// Pasta do computador que faz o papel do cartão SD (`None` = sem cartão).
     pub sdmc_root: Option<std::path::PathBuf>,
+    /// Estado do driver da GPU (nvmap) e da tela (filas de buffers, último quadro).
+    pub gpu: display::Gpu,
+    pub display: display::Display,
 }
 
 /// Uma entrada `ConfigEntry` da libnx: `u32 Key; u32 Flags; u64 Value[2]`.
@@ -323,8 +329,8 @@ fn config_entry(key: u32, flags: u32, v0: u64, v1: u64) -> [u8; 24] {
 /// SVCs que o processo pode usar; vai na dica `SyscallAvailableHint`.
 const IMPLEMENTED_SVCS: &[u16] = &[
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
-    0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x21, 0x24,
-    0x25, 0x26, 0x27, 0x29, 0x2A, 0x2B, 0x45,
+    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x21,
+    0x24, 0x25, 0x26, 0x27, 0x29, 0x2A, 0x2B, 0x45,
 ];
 
 impl Process {
@@ -378,6 +384,8 @@ impl Process {
             run_seq: 0,
             stats: Stats::default(),
             sdmc_root: None,
+            gpu: display::Gpu::default(),
+            display: display::Display::default(),
         };
         let main = p.add_thread(cpu, 0x2C, TLS_ADDR);
         p.threads[main].state = ThreadState::Runnable;
@@ -499,6 +507,13 @@ impl Process {
     }
 
     /// Cria um evento; devolve (handle gravável, handle legível).
+    /// Sinaliza um evento pelo handle gravável (para serviços HLE).
+    pub fn signal_writable_event(&mut self, w: u32) {
+        if let Some(KObject::WritableEvent(e)) = self.handles.get(&w).copied() {
+            self.signal_event(e);
+        }
+    }
+
     pub fn create_event(&mut self) -> (u32, u32) {
         let e = self.events.len();
         self.events.push(false);
@@ -828,6 +843,21 @@ impl Process {
                     }
                     Some(KObject::SharedMemory(_)) => result::INVALID_MEMORY_REGION,
                     _ => result::INVALID_HANDLE,
+                };
+                self.ret(code);
+            }
+            0x15 => {
+                // CreateTransferMemory(addr, size, perm) -> handle. Limitação: a
+                // permissão da memória de origem não muda (no Horizon ela fica com
+                // `perm` enquanto o objeto existir).
+                let code = if !a[1].is_multiple_of(PAGE_SIZE) {
+                    result::INVALID_ADDRESS
+                } else if a[2] == 0 || !a[2].is_multiple_of(PAGE_SIZE) {
+                    result::INVALID_SIZE
+                } else {
+                    let h = self.add_handle(KObject::TransferMemory(a[1], a[2]));
+                    self.set_out(1, h as u64);
+                    result::SUCCESS
                 };
                 self.ret(code);
             }

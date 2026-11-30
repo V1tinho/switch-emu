@@ -37,6 +37,10 @@ podem ser incorporados num projeto GPL-3.0-or-later.
 | `crates/emu-kernel/src/lib.rs` (ArbitrateLock/Unlock, WaitProcessWideKeyAtomic, SignalProcessWideKey) | Eden `src/core/hle/kernel/k_condition_variable.cpp` (GPL-3.0-or-later) |
 | `crates/emu-kernel/src/services/sm.rs` (tabela de comandos e códigos de erro) | Eden `src/core/hle/service/sm/sm.cpp` (GPL-3.0-or-later) |
 | `crates/emu-kernel/src/services/fs.rs` (códigos de erro, DirectoryEntry, regras de modo de abertura) | Eden `src/core/file_sys/errors.h`, `fs_directory.h`, `fs_file.h` (GPL-3.0-or-later) |
+| `crates/emu-kernel/src/services/vi.rs` (tabela de comandos, NativeWindow, protocolo do IGraphicBufferProducer) | Eden `src/core/hle/service/vi/application_display_service.cpp`, `manager_display_service.cpp`, `vi_types.h`, `nvnflinger/buffer_queue_producer.cpp` (GPL-3.0-or-later) |
+| `crates/emu-kernel/src/services/nvdrv.rs` (nvmap e nvhost-ctrl) | Eden `src/core/hle/service/nvdrv/devices/nvmap.cpp`, `nvhost_ctrl.cpp` (GPL-3.0-or-later) |
+| `crates/emu-kernel/src/display.rs` (fila de buffers simplificada) | Eden `src/core/hle/service/nvnflinger/buffer_queue_*.cpp` (GPL-3.0-or-later) |
+| `crates/emu-gpu/src/lib.rs` (ordem dos setores do GOB) | libnx `display/framebuffer.c` (ISC), operação inversa |
 | `crates/emu-kernel/src/services/set.rs` | Eden `src/core/hle/service/set/settings_server.cpp`, `settings_types.h` (GPL-3.0-or-later) |
 
 ## libnx — ISC

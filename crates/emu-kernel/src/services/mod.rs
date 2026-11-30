@@ -5,9 +5,11 @@
 //! mensagem clara (em vez de responder "ok" e esconder o problema).
 
 pub mod fs;
+pub mod nvdrv;
 pub mod set;
 pub mod sm;
 pub mod time;
+pub mod vi;
 
 use crate::Process;
 use crate::ipc::{Request, Response};
@@ -57,6 +59,13 @@ pub fn create(name: &str) -> Option<Box<dyn Service>> {
     Some(match name {
         "set" => Box::new(set::Settings),
         "fsp-srv" => Box::new(fs::FileSystemProxy),
+        "vi:m" => Box::new(vi::RootService::new("vi:m")),
+        "vi:s" => Box::new(vi::RootService::new("vi:s")),
+        "vi:u" => Box::new(vi::RootService::new("vi:u")),
+        "nvdrv" => Box::new(nvdrv::NvDrv::new("nvdrv")),
+        "nvdrv:a" => Box::new(nvdrv::NvDrv::new("nvdrv:a")),
+        "nvdrv:s" => Box::new(nvdrv::NvDrv::new("nvdrv:s")),
+        "nvdrv:t" => Box::new(nvdrv::NvDrv::new("nvdrv:t")),
         "time:u" => Box::new(time::StaticService::new("time:u")),
         "time:a" => Box::new(time::StaticService::new("time:a")),
         "time:s" => Box::new(time::StaticService::new("time:s")),
