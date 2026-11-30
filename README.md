@@ -1,6 +1,7 @@
 # switch-emu
 
-Emulador **clean-room** de Nintendo Switch 1 (Tegra X1 / Cortex-A57 / AArch64), escrito em Rust para aprender.
+Emulador de Nintendo Switch 1 (Tegra X1 / Cortex-A57 / AArch64), escrito em Rust para aprender.
+Licença GPL-3.0-or-later; partes portadas do Ryujinx (MIT) e do yuzu/Eden (GPL), veja `THIRD_PARTY.md`.
 
 > Este projeto não contém e não aceita código vazado, chaves (`prod.keys`), firmware ou jogos comerciais.
 > Ele é testado apenas com programas de teste próprios e homebrew open source.
