@@ -10,6 +10,6 @@ pub mod exec;
 pub mod state;
 
 pub use bus::{Access, Bus, FlatMemory, MemFault};
-pub use decode::{BranchRegKind, Instr, decode};
+pub use decode::{AddrMode, BranchRegKind, Instr, decode};
 pub use exec::{Exception, Step};
 pub use state::{Cpu, Nzcv};

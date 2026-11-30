@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::alu::{add_with_carry, shift, width_mask};
 use crate::bus::{Bus, MemFault};
-use crate::decode::{BranchRegKind, Instr, decode};
+use crate::decode::{AddrMode, BranchRegKind, Instr, decode};
 use crate::state::Cpu;
 
 /// O que aconteceu depois de um passo bem-sucedido.
@@ -36,7 +36,7 @@ impl Cpu {
     }
 
     /// Executa uma instrução já decodificada que está em `self.pc`.
-    pub fn execute(&mut self, instr: Instr, _bus: &mut impl Bus) -> Result<Step, MemFault> {
+    pub fn execute(&mut self, instr: Instr, bus: &mut impl Bus) -> Result<Step, MemFault> {
         let mut next_pc = self.pc.wrapping_add(4);
 
         match instr {
@@ -92,10 +92,50 @@ impl Cpu {
                 }
                 next_pc = target;
             }
+
+            Instr::LoadStore {
+                load,
+                size,
+                rt,
+                addr,
+            } => {
+                let size = size as usize;
+                let (ea, writeback) = self.effective_address(addr);
+                // O acesso vem antes do writeback: se der fault, nenhum
+                // registrador muda e a instrução pode ser reexecutada.
+                if load {
+                    let val = bus.read_uint(ea, size)?;
+                    self.set_x(rt, val);
+                } else {
+                    bus.write_uint(ea, size, self.x(rt))?;
+                }
+                if let Some((rn, val)) = writeback {
+                    self.set_x_or_sp(rn, val);
+                }
+            }
         }
 
         self.pc = next_pc;
         Ok(Step::Continue)
+    }
+
+    /// Endereço efetivo e, se houver, o writeback `(Rn, novo valor)`.
+    ///
+    /// Ainda não implementado: checagem de alinhamento do SP (SCTLR_EL1.SA0).
+    fn effective_address(&self, addr: AddrMode) -> (u64, Option<(u8, u64)>) {
+        match addr {
+            AddrMode::Offset { rn, imm } => (self.x_or_sp(rn).wrapping_add(imm), None),
+            AddrMode::Unscaled { rn, imm } => (self.x_or_sp(rn).wrapping_add_signed(imm), None),
+            AddrMode::PreIndex { rn, imm } => {
+                let a = self.x_or_sp(rn).wrapping_add_signed(imm);
+                (a, Some((rn, a)))
+            }
+            AddrMode::PostIndex { rn, imm } => {
+                let base = self.x_or_sp(rn);
+                (base, Some((rn, base.wrapping_add_signed(imm))))
+            }
+            AddrMode::Literal { offset } => (self.pc.wrapping_add_signed(offset), None),
+        }
     }
 
     /// Núcleo comum de ADD/SUB: resultado já truncado para a largura e

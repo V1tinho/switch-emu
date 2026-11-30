@@ -37,6 +37,14 @@ pub enum Instr {
     B { link: bool, offset: i64 },
     /// BR / BLR / RET: desvio para o endereço em Xn.
     BranchReg { kind: BranchRegKind, rn: u8 },
+    /// LDR/STR (e as variantes B/H) de registrador inteiro.
+    /// `size` em bytes (1, 2, 4, 8). Loads estendem com zeros. Rt=31 é ZR.
+    LoadStore {
+        load: bool,
+        size: u8,
+        rt: u8,
+        addr: AddrMode,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +53,21 @@ pub enum BranchRegKind {
     Blr,
     /// Igual a BR na execução; só muda a dica para o preditor de retorno.
     Ret,
+}
+
+/// Modos de endereçamento de load/store. Rn=31 é SP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddrMode {
+    /// `[Rn, #imm]`: imm12 sem sinal, já multiplicado pelo tamanho.
+    Offset { rn: u8, imm: u64 },
+    /// `[Rn, #simm9]` (LDUR/STUR): sem escala, sem writeback.
+    Unscaled { rn: u8, imm: i64 },
+    /// `[Rn, #simm9]!`: soma antes do acesso e escreve de volta em Rn.
+    PreIndex { rn: u8, imm: i64 },
+    /// `[Rn], #simm9`: acessa em Rn e depois soma.
+    PostIndex { rn: u8, imm: i64 },
+    /// `label`: relativo ao PC da instrução (imm19 * 4).
+    Literal { offset: i64 },
 }
 
 /// Uma entrada da tabela de decodificação.
@@ -125,6 +148,53 @@ pub static TABLE: &[Entry] = &[
         name: "RET",
         decode: dec_branch_reg,
     },
+    // C4.1.94 Load/store register (unsigned immediate): size 111 0 01 opc imm12 Rn Rt
+    // (V=0, opc=00 STR / 01 LDR; LDRS* e PRFM ainda não)
+    Entry {
+        mask: 0x3FC0_0000,
+        pattern: 0x3900_0000,
+        name: "STR (imm, unsigned offset)",
+        decode: dec_ldst_uimm,
+    },
+    Entry {
+        mask: 0x3FC0_0000,
+        pattern: 0x3940_0000,
+        name: "LDR (imm, unsigned offset)",
+        decode: dec_ldst_uimm,
+    },
+    // Load/store register (imm9): size 111 0 00 opc 0 imm9 idx Rn Rt
+    // idx: 00 = unscaled (STUR/LDUR), 01 = post-index, 11 = pre-index
+    Entry {
+        mask: 0x3FE0_0C00,
+        pattern: 0x3800_0000,
+        name: "STUR",
+        decode: dec_ldst_imm9,
+    },
+    Entry {
+        mask: 0x3FE0_0C00,
+        pattern: 0x3840_0000,
+        name: "LDUR",
+        decode: dec_ldst_imm9,
+    },
+    Entry {
+        mask: 0x3FE0_0400,
+        pattern: 0x3800_0400,
+        name: "STR (imm, pre/post-index)",
+        decode: dec_ldst_imm9,
+    },
+    Entry {
+        mask: 0x3FE0_0400,
+        pattern: 0x3840_0400,
+        name: "LDR (imm, pre/post-index)",
+        decode: dec_ldst_imm9,
+    },
+    // Load register (literal): opc 011 V=0 00 imm19 Rt (opc=00 W, 01 X; LDRSW/PRFM ainda não)
+    Entry {
+        mask: 0xBF00_0000,
+        pattern: 0x1800_0000,
+        name: "LDR (literal)",
+        decode: dec_ldr_literal,
+    },
 ];
 
 fn dec_movz(insn: u32) -> Option<Instr> {
@@ -196,6 +266,55 @@ fn dec_branch_reg(insn: u32) -> Option<Instr> {
     Some(Instr::BranchReg {
         kind,
         rn: reg(insn, 5),
+    })
+}
+
+fn dec_ldst_uimm(insn: u32) -> Option<Instr> {
+    let size = 1u8 << bits(insn, 30, 2);
+    Some(Instr::LoadStore {
+        load: bit(insn, 22),
+        size,
+        rt: reg(insn, 0),
+        addr: AddrMode::Offset {
+            rn: reg(insn, 5),
+            imm: bits(insn, 10, 12) as u64 * size as u64,
+        },
+    })
+}
+
+fn dec_ldst_imm9(insn: u32) -> Option<Instr> {
+    let (rn, rt) = (reg(insn, 5), reg(insn, 0));
+    let imm = sign_extend(bits(insn, 12, 9), 9);
+    let addr = match bits(insn, 10, 2) {
+        0b00 => AddrMode::Unscaled { rn, imm },
+        0b01 => AddrMode::PostIndex { rn, imm },
+        0b11 => AddrMode::PreIndex { rn, imm },
+        _ => return None, // 10 = LDTR/STTR (não privilegiado), ainda não
+    };
+    // Writeback com Rn == Rt (Rn != SP) é CONSTRAINED UNPREDICTABLE;
+    // escolhemos a opção permitida "UNDEFINED".
+    if matches!(addr, AddrMode::PreIndex { .. } | AddrMode::PostIndex { .. })
+        && rn == rt
+        && rn != 31
+    {
+        return None;
+    }
+    Some(Instr::LoadStore {
+        load: bit(insn, 22),
+        size: 1 << bits(insn, 30, 2),
+        rt,
+        addr,
+    })
+}
+
+fn dec_ldr_literal(insn: u32) -> Option<Instr> {
+    Some(Instr::LoadStore {
+        load: true,
+        size: if bit(insn, 30) { 8 } else { 4 },
+        rt: reg(insn, 0),
+        addr: AddrMode::Literal {
+            offset: sign_extend(bits(insn, 5, 19), 19) * 4,
+        },
     })
 }
 
@@ -413,6 +532,78 @@ mod tests {
         );
         // RETAA (PAC, ARMv8.3) não é aceito como RET: bits 11..10 != 0
         assert_eq!(decode(0xD65F_0BFF), None);
+    }
+
+    #[test]
+    fn load_store() {
+        use AddrMode::*;
+        let ls = |load, size, rt, addr| {
+            Some(Instr::LoadStore {
+                load,
+                size,
+                rt,
+                addr,
+            })
+        };
+        // ldr x0, [x1, #8]
+        assert_eq!(
+            decode(0xF940_0420),
+            ls(true, 8, 0, Offset { rn: 1, imm: 8 })
+        );
+        // ldr w0, [x1, #4]
+        assert_eq!(
+            decode(0xB940_0420),
+            ls(true, 4, 0, Offset { rn: 1, imm: 4 })
+        );
+        // str x2, [sp, #16]
+        assert_eq!(
+            decode(0xF900_0BE2),
+            ls(false, 8, 2, Offset { rn: 31, imm: 16 })
+        );
+        // ldr x0, [x1, #8]!
+        assert_eq!(
+            decode(0xF840_8C20),
+            ls(true, 8, 0, PreIndex { rn: 1, imm: 8 })
+        );
+        // ldr x0, [x1], #-8
+        assert_eq!(
+            decode(0xF85F_8420),
+            ls(true, 8, 0, PostIndex { rn: 1, imm: -8 })
+        );
+        // str x0, [sp, #-16]!
+        assert_eq!(
+            decode(0xF81F_0FE0),
+            ls(false, 8, 0, PreIndex { rn: 31, imm: -16 })
+        );
+        // str w0, [x1], #4
+        assert_eq!(
+            decode(0xB800_4420),
+            ls(false, 4, 0, PostIndex { rn: 1, imm: 4 })
+        );
+        // ldur x0, [x1, #-8]
+        assert_eq!(
+            decode(0xF85F_8020),
+            ls(true, 8, 0, Unscaled { rn: 1, imm: -8 })
+        );
+        // strb w0, [x1, #3]
+        assert_eq!(
+            decode(0x3900_0C20),
+            ls(false, 1, 0, Offset { rn: 1, imm: 3 })
+        );
+        // ldrh w0, [x1, #6]
+        assert_eq!(
+            decode(0x7940_0C20),
+            ls(true, 2, 0, Offset { rn: 1, imm: 6 })
+        );
+        // ldr x0, #8 / ldr w0, #-4 (literal)
+        assert_eq!(decode(0x5800_0040), ls(true, 8, 0, Literal { offset: 8 }));
+        assert_eq!(decode(0x18FF_FFE0), ls(true, 4, 0, Literal { offset: -4 }));
+        // ldr x1, [x1], #8: writeback com Rn == Rt → rejeitado
+        assert_eq!(decode(0xF840_8421), None);
+        // ldr q0, [x1] (SIMD, V=1) ainda não
+        assert_eq!(decode(0x3DC0_0020), None);
+        // ldrsw x0, [x1] (opc=10) ainda não
+        assert_eq!(decode(0xB980_0020), None);
     }
 
     #[test]
