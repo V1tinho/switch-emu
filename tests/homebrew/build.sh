@@ -5,17 +5,30 @@ set -euo pipefail
 cd "$(dirname "$0")"
 OUT=build
 mkdir -p "$OUT"
-CFLAGS=(--target=aarch64-none-elf -mcpu=cortex-a57 -O2 -ffreestanding -fno-builtin
+CFLAGS=(--target=aarch64-none-elf -Qunused-arguments -mcpu=cortex-a57 -O2 -ffreestanding -fno-builtin
         -nostdlib -mgeneral-regs-only -fPIE -fno-stack-protector -ffunction-sections)
 
+LIBNX=libnx-subset
+LIBNX_FLAGS=(-I "$LIBNX/include/switch" -I "$LIBNX/include" -I "$LIBNX/source" -Wno-everything)
+
+# build NOME TÍTULO AUTOR VERSÃO COR [libnx]
 build() {
-    local name=$1 title=$2 author=$3 version=$4 color=$5
+    local name=$1 title=$2 author=$3 version=$4 color=$5 uses_libnx=${6:-}
+    local objs=("$OUT/$name-crt0.o" "$OUT/$name-main.o")
+    local extra=()
+    [ -n "$uses_libnx" ] && extra=("${LIBNX_FLAGS[@]}")
     clang "${CFLAGS[@]}" -c "$name/crt0.s" -o "$OUT/$name-crt0.o"
-    clang "${CFLAGS[@]}" -c "$name/main.c" -o "$OUT/$name-main.o"
-    ld.lld -T "$name/link.ld" -static --gc-sections -e _start \
-        "$OUT/$name-crt0.o" "$OUT/$name-main.o" -o "$OUT/$name.elf"
+    clang "${CFLAGS[@]}" "${extra[@]}" -c "$name/main.c" -o "$OUT/$name-main.o"
+    if [ -n "$uses_libnx" ]; then
+        for src in svc.s mutex.c condvar.c; do
+            clang "${CFLAGS[@]}" "${extra[@]}" -c "$LIBNX/source/kernel/$src" -o "$OUT/$name-libnx-$src.o"
+            objs+=("$OUT/$name-libnx-$src.o")
+        done
+    fi
+    ld.lld -T "$name/link.ld" -static --gc-sections -e _start "${objs[@]}" -o "$OUT/$name.elf"
     python3 mknro.py "$OUT/$name.elf" "$name.nro" \
         --title "$title" --author "$author" --version "$version" --icon-color "$color"
 }
 
 build ola-mundo "Olá Mundo (switch-emu)" "switch-emu" "1.0" 3DA5FF
+build ipc-threads "Teste de IPC e threads" "switch-emu" "1.0" 9B59B6 libnx

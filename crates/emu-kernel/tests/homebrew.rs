@@ -29,3 +29,23 @@ fn ola_mundo_metadata_is_readable() {
     assert_eq!(nacp.display_version, "1.0");
     assert!(a.icon.unwrap().starts_with(&[0xFF, 0xD8]), "ícone JPEG");
 }
+
+const IPC_THREADS: &[u8] = include_bytes!("../../../tests/homebrew/ipc-threads.nro");
+
+/// Etapa 1: IPC (sm:, set, domínio), threads, mutex, condvar e eventos, usando
+/// o código da libnx (tests/homebrew/libnx-subset).
+#[test]
+fn ipc_and_threads_with_libnx_code() {
+    let mut p = Process::from_nro(IPC_THREADS).expect("NRO válido");
+    let stop = p.run(50_000_000);
+    assert_eq!(stop, Stop::Exited, "saída até aqui:\n{}", p.output);
+    assert!(p.output.ends_with("RESULTADO: OK\n"), "{}", p.output);
+    assert!(!p.output.contains("FALHA"), "{}", p.output);
+    assert!(p.output.contains("idioma: pt-BR"));
+    assert!(p.output.contains("20 idiomas, o último é th"));
+    assert!(p.output.contains("contador = 600 (esperado 600)"));
+    // Houve disputa de verdade: threads bloquearam no mutex e na condvar.
+    assert!(p.stats.mutex_waits > 0, "{:?}", p.stats);
+    assert!(p.stats.condvar_waits > 0, "{:?}", p.stats);
+    assert!(p.stats.context_switches > 10, "{:?}", p.stats);
+}
