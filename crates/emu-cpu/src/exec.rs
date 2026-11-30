@@ -2,12 +2,17 @@
 
 use thiserror::Error;
 
-use crate::alu::{ShiftType, add_with_carry, extend_reg, shift, width_mask};
+use crate::alu::{ShiftType, add_with_carry, extend_reg, ones, shift, width_mask};
 use crate::bus::{Bus, MemFault};
 use crate::decode::{
-    AddrMode, BitfieldKind, BranchRegKind, Instr, LoadExt, LogicOp, MoveWideKind, decode,
+    AddrMode, BitfieldKind, BranchRegKind, DataProc1Op, ExclusiveKind, Instr, LoadExt, LogicOp,
+    MoveWideKind, SysReg, decode,
 };
 use crate::state::{Cpu, Nzcv};
+
+/// Frequência anunciada em CNTFRQ_EL0 (19,2 MHz, a do Switch). O contador
+/// em si avança uma unidade por instrução executada.
+pub const COUNTER_FREQUENCY: u64 = 19_200_000;
 
 /// O que aconteceu depois de um passo bem-sucedido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +38,7 @@ impl Cpu {
     /// Busca, decodifica e executa uma instrução.
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<Step, Exception> {
         let pc = self.pc;
+        self.ticks = self.ticks.wrapping_add(1);
         let insn = bus
             .fetch(pc)
             .map_err(|fault| Exception::Memory { pc, fault })?;
@@ -423,6 +429,128 @@ impl Cpu {
                 } else {
                     self.set_x_or_sp(rd, res);
                 }
+            }
+
+            Instr::Mrs { rt, reg } => {
+                let v = match reg {
+                    SysReg::TpidrEl0 => self.tpidr_el0,
+                    SysReg::TpidrroEl0 => self.tpidrro_el0,
+                    SysReg::CntfrqEl0 => COUNTER_FREQUENCY,
+                    SysReg::CntpctEl0 | SysReg::CntvctEl0 => self.ticks,
+                    SysReg::Fpcr => self.fpcr,
+                    SysReg::Fpsr => self.fpsr,
+                    SysReg::Nzcv => self.nzcv.bits() as u64,
+                    // BS = 4: blocos de 2^4 palavras = 64 bytes; DZP = 0 (permitido).
+                    SysReg::DczidEl0 => 4,
+                    // Valor típico do Cortex-A57: linhas de cache de 64 bytes.
+                    SysReg::CtrEl0 => 0x8444_C004,
+                };
+                self.set_x(rt, v);
+            }
+
+            Instr::Msr { rt, reg } => {
+                let v = self.x(rt);
+                match reg {
+                    SysReg::TpidrEl0 => self.tpidr_el0 = v,
+                    SysReg::Fpcr => self.fpcr = v,
+                    SysReg::Fpsr => self.fpsr = v,
+                    SysReg::Nzcv => self.nzcv = Nzcv::from_bits(v),
+                    _ => unreachable!("o decoder só aceita MSR em registradores graváveis"),
+                }
+            }
+
+            Instr::Barrier { clrex } => {
+                if clrex {
+                    self.exclusive = None;
+                }
+            }
+
+            Instr::DcZva { rt } => {
+                let addr = self.x(rt) & !63;
+                bus.write(addr, &[0u8; 64])?;
+            }
+
+            Instr::Exclusive {
+                kind,
+                pair,
+                size,
+                rs,
+                rt,
+                rt2,
+                rn,
+            } => {
+                let addr = self.x_or_sp(rn);
+                let n = size as usize;
+                let total = if pair { size * 2 } else { size };
+                match kind {
+                    ExclusiveKind::LoadExclusive | ExclusiveKind::LoadAcquire => {
+                        let a = bus.read_uint(addr, n)?;
+                        let b = if pair {
+                            Some(bus.read_uint(addr + size as u64, n)?)
+                        } else {
+                            None
+                        };
+                        self.set_x(rt, a);
+                        if let Some(b) = b {
+                            self.set_x(rt2, b);
+                        }
+                        if kind == ExclusiveKind::LoadExclusive {
+                            self.exclusive = Some((addr, total));
+                        }
+                    }
+                    ExclusiveKind::StoreExclusive => {
+                        let ok = self.exclusive == Some((addr, total));
+                        if ok {
+                            bus.write_uint(addr, n, self.x(rt))?;
+                            if pair {
+                                bus.write_uint(addr + size as u64, n, self.x(rt2))?;
+                            }
+                        }
+                        self.exclusive = None;
+                        self.set_x(rs, if ok { 0 } else { 1 });
+                    }
+                    ExclusiveKind::StoreRelease => bus.write_uint(addr, n, self.x(rt))?,
+                }
+            }
+
+            Instr::DataProc1 { sf, op, rd, rn } => {
+                let x = self.x(rn) & width_mask(sf);
+                let width = if sf { 64 } else { 32 };
+                let res = match op {
+                    DataProc1Op::Rbit => x.reverse_bits() >> (64 - width),
+                    DataProc1Op::Rev => x.swap_bytes() >> (64 - width),
+                    DataProc1Op::Rev16 => {
+                        ((x & 0x00FF_00FF_00FF_00FF) << 8) | ((x >> 8) & 0x00FF_00FF_00FF_00FF)
+                    }
+                    DataProc1Op::Rev32 => {
+                        let lo = (x as u32).swap_bytes() as u64;
+                        let hi = ((x >> 32) as u32).swap_bytes() as u64;
+                        (hi << 32) | lo
+                    }
+                    DataProc1Op::Clz => (x.leading_zeros() - (64 - width)) as u64,
+                    DataProc1Op::Cls => {
+                        // CountLeadingZeroBits(x<N-1:1> EOR x<N-2:0>)
+                        let y = ((x >> 1) ^ x) & ones(width - 1);
+                        (y.leading_zeros() - (64 - (width - 1))) as u64
+                    }
+                };
+                self.set_x(rd, res & width_mask(sf));
+            }
+
+            Instr::AddSubCarry {
+                sf,
+                sub,
+                set_flags,
+                rd,
+                rn,
+                rm,
+            } => {
+                let b = if sub { !self.x(rm) } else { self.x(rm) };
+                let (res, flags) = add_with_carry(self.x(rn), b, self.nzcv.c, sf);
+                if set_flags {
+                    self.nzcv = flags;
+                }
+                self.set_x(rd, res & width_mask(sf));
             }
         }
 

@@ -20,6 +20,11 @@ impl Nzcv {
 }
 
 impl Nzcv {
+    /// Monta a partir dos bits 31..28 (formato do registrador NZCV).
+    pub fn from_bits(b: u64) -> Self {
+        Self::from_nibble((b >> 28) as u8 & 0xF)
+    }
+
     /// Monta a partir do campo de 4 bits `nzcv` (N no bit 3) usado por CCMP/CCMN.
     pub fn from_nibble(b: u8) -> Self {
         Self {
@@ -65,6 +70,16 @@ pub struct Cpu {
     pub nzcv: Nzcv,
     /// V0–V31 (SIMD/FP, 128 bits). Ainda não usados por nenhuma instrução.
     pub v: [u128; 32],
+    /// TPIDR_EL0: livre para o programa (leitura e escrita).
+    pub tpidr_el0: u64,
+    /// TPIDRRO_EL0: só leitura em EL0; o Horizon põe aqui o endereço do TLS da thread.
+    pub tpidrro_el0: u64,
+    pub fpcr: u64,
+    pub fpsr: u64,
+    /// Instruções executadas. Serve de relógio (CNTVCT_EL0 / svcGetSystemTick).
+    pub ticks: u64,
+    /// Monitor exclusivo local (LDXR/STXR): endereço e tamanho marcados.
+    pub exclusive: Option<(u64, u8)>,
 }
 
 impl Default for Cpu {
@@ -81,6 +96,12 @@ impl Cpu {
             pc: 0,
             nzcv: Nzcv::default(),
             v: [0; 32],
+            tpidr_el0: 0,
+            tpidrro_el0: 0,
+            fpcr: 0,
+            fpsr: 0,
+            ticks: 0,
+            exclusive: None,
         }
     }
 

@@ -198,6 +198,41 @@ pub enum Instr {
         extend: ExtendType,
         shift: u8,
     },
+    /// MRS Xt, <sysreg>.
+    Mrs { rt: u8, reg: SysReg },
+    /// MSR <sysreg>, Xt.
+    Msr { rt: u8, reg: SysReg },
+    /// DMB/DSB/ISB (sem efeito num interpretador de um núcleo) e CLREX.
+    Barrier { clrex: bool },
+    /// DC ZVA: zera um bloco de 64 bytes (tamanho anunciado em DCZID_EL0).
+    DcZva { rt: u8 },
+    /// LDXR/STXR/LDAXR/STLXR (e pares), LDAR/STLR.
+    /// `size` é o tamanho de cada elemento (1, 2, 4, 8). Rn=31 é SP.
+    Exclusive {
+        kind: ExclusiveKind,
+        pair: bool,
+        size: u8,
+        rs: u8,
+        rt: u8,
+        rt2: u8,
+        rn: u8,
+    },
+    /// RBIT/REV16/REV32/REV/CLZ/CLS.
+    DataProc1 {
+        sf: bool,
+        op: DataProc1Op,
+        rd: u8,
+        rn: u8,
+    },
+    /// ADC/ADCS/SBC/SBCS: soma/subtração com o carry atual.
+    AddSubCarry {
+        sf: bool,
+        sub: bool,
+        set_flags: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +315,83 @@ pub enum BitfieldKind {
     Bfm,
     /// Insere com zeros (LSL, LSR, UBFX, UXT*).
     Ubfm,
+}
+
+/// Registradores de sistema acessíveis em EL0 que o emulador conhece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SysReg {
+    TpidrEl0,
+    TpidrroEl0,
+    CntfrqEl0,
+    CntpctEl0,
+    CntvctEl0,
+    Fpcr,
+    Fpsr,
+    Nzcv,
+    DczidEl0,
+    CtrEl0,
+}
+
+/// Chave de 15 bits (o0:op1:CRn:CRm:op2) de MRS/MSR, com op0 = 2 + o0.
+const fn sysreg_key(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
+    ((op0 - 2) << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2
+}
+
+impl SysReg {
+    fn from_key(k: u32) -> Option<Self> {
+        const TPIDR: u32 = sysreg_key(3, 3, 13, 0, 2);
+        const TPIDRRO: u32 = sysreg_key(3, 3, 13, 0, 3);
+        const CNTFRQ: u32 = sysreg_key(3, 3, 14, 0, 0);
+        const CNTPCT: u32 = sysreg_key(3, 3, 14, 0, 1);
+        const CNTVCT: u32 = sysreg_key(3, 3, 14, 0, 2);
+        const FPCR: u32 = sysreg_key(3, 3, 4, 4, 0);
+        const FPSR: u32 = sysreg_key(3, 3, 4, 4, 1);
+        const NZCV: u32 = sysreg_key(3, 3, 4, 2, 0);
+        const DCZID: u32 = sysreg_key(3, 3, 0, 0, 7);
+        const CTR: u32 = sysreg_key(3, 3, 0, 0, 1);
+        Some(match k {
+            TPIDR => Self::TpidrEl0,
+            TPIDRRO => Self::TpidrroEl0,
+            CNTFRQ => Self::CntfrqEl0,
+            CNTPCT => Self::CntpctEl0,
+            CNTVCT => Self::CntvctEl0,
+            FPCR => Self::Fpcr,
+            FPSR => Self::Fpsr,
+            NZCV => Self::Nzcv,
+            DCZID => Self::DczidEl0,
+            CTR => Self::CtrEl0,
+            _ => return None,
+        })
+    }
+
+    /// EL0 pode escrever neste registrador?
+    fn writable(self) -> bool {
+        matches!(self, Self::TpidrEl0 | Self::Fpcr | Self::Fpsr | Self::Nzcv)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExclusiveKind {
+    /// LDXR/LDAXR: lê e marca o monitor.
+    LoadExclusive,
+    /// STXR/STLXR: escreve só se o monitor ainda estiver marcado; Ws = 0 (ok) ou 1.
+    StoreExclusive,
+    /// LDAR: load com semântica de aquisição (aqui, um load comum).
+    LoadAcquire,
+    /// STLR: store com semântica de liberação (aqui, um store comum).
+    StoreRelease,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataProc1Op {
+    Rbit,
+    Rev16,
+    /// REV32 (64 bits): inverte os bytes de cada palavra de 32 bits.
+    Rev32,
+    /// REV: inverte todos os bytes da largura do operando.
+    Rev,
+    Clz,
+    Cls,
 }
 
 /// Uma entrada da tabela de decodificação.
@@ -637,6 +749,103 @@ pub static TABLE: &[Entry] = &[
             })
         },
     },
+    // C4.1.90 System register move: 1101010100 L 1 o0 op1 CRn CRm op2 Rt
+    Entry {
+        mask: 0xFFF0_0000,
+        pattern: 0xD530_0000,
+        name: "MRS",
+        decode: |insn| {
+            Some(Instr::Mrs {
+                rt: reg(insn, 0),
+                reg: SysReg::from_key(bits(insn, 5, 15))?,
+            })
+        },
+    },
+    Entry {
+        mask: 0xFFF0_0000,
+        pattern: 0xD510_0000,
+        name: "MSR (registrador)",
+        decode: |insn| {
+            let sysreg = SysReg::from_key(bits(insn, 5, 15))?;
+            sysreg.writable().then_some(Instr::Msr {
+                rt: reg(insn, 0),
+                reg: sysreg,
+            })
+        },
+    },
+    // C4.1.90 Barriers: 11010101 00000011 0011 CRm op2 11111
+    Entry {
+        mask: 0xFFFF_F01F,
+        pattern: 0xD503_301F,
+        name: "CLREX/DSB/DMB/ISB",
+        decode: |insn| match bits(insn, 5, 3) {
+            0b010 => Some(Instr::Barrier { clrex: true }),
+            0b100..=0b110 => Some(Instr::Barrier { clrex: false }),
+            _ => None,
+        },
+    },
+    // C4.1.90 SYS: 1101010100 0 01 op1 CRn CRm op2 Rt (DC/IC de manutenção de cache)
+    Entry {
+        mask: 0xFFF8_0000,
+        pattern: 0xD508_0000,
+        name: "SYS (DC/IC)",
+        decode: |insn| {
+            // DC ZVA = op1 3, CRn 7, CRm 4, op2 1. O resto (limpeza/invalidação
+            // de cache) não tem efeito observável num interpretador.
+            if bits(insn, 5, 14) == (3 << 11) | (7 << 7) | (4 << 3) | 1 {
+                Some(Instr::DcZva { rt: reg(insn, 0) })
+            } else {
+                Some(Instr::Nop)
+            }
+        },
+    },
+    // C4.1.94 Load/store exclusive e ordered: size 001000 o2 L o1 Rs o0 Rt2 Rn Rt
+    Entry {
+        mask: 0x3F00_0000,
+        pattern: 0x0800_0000,
+        name: "LDXR/STXR/LDAR/STLR",
+        decode: dec_exclusive,
+    },
+    // C4.1.95 Data-processing (1 source): sf 1 0 11010110 00000 opcode Rn Rd
+    Entry {
+        mask: 0x7FFF_0000,
+        pattern: 0x5AC0_0000,
+        name: "RBIT/REV/CLZ/CLS",
+        decode: |insn| {
+            let sf = bit(insn, 31);
+            let op = match (bits(insn, 10, 6), sf) {
+                (0, _) => DataProc1Op::Rbit,
+                (1, _) => DataProc1Op::Rev16,
+                (2, true) => DataProc1Op::Rev32,
+                (2, false) | (3, true) => DataProc1Op::Rev,
+                (4, _) => DataProc1Op::Clz,
+                (5, _) => DataProc1Op::Cls,
+                _ => return None,
+            };
+            Some(Instr::DataProc1 {
+                sf,
+                op,
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+            })
+        },
+    },
+    // C4.1.95 Add/subtract (with carry): sf op S 11010000 Rm 000000 Rn Rd
+    Entry {
+        mask: 0x1FE0_FC00,
+        pattern: 0x1A00_0000,
+        name: "ADC/SBC",
+        decode: |insn| {
+            Some(Instr::AddSubCarry {
+                sf: bit(insn, 31),
+                sub: bit(insn, 30),
+                set_flags: bit(insn, 29),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+            })
+        },
+    },
 ];
 
 fn dec_move_wide(insn: u32) -> Option<Instr> {
@@ -918,6 +1127,51 @@ fn dec_extr(insn: u32) -> Option<Instr> {
         rn: reg(insn, 5),
         rm: reg(insn, 16),
         lsb: lsb as u8,
+    })
+}
+
+fn dec_exclusive(insn: u32) -> Option<Instr> {
+    let (o2, load, o1, o0) = (bit(insn, 23), bit(insn, 22), bit(insn, 21), bit(insn, 15));
+    let size_bits = bits(insn, 30, 2);
+    let (kind, pair, size) = match (o2, o1) {
+        // LDXR/LDAXR/STXR/STLXR
+        (false, false) => {
+            let k = if load {
+                ExclusiveKind::LoadExclusive
+            } else {
+                ExclusiveKind::StoreExclusive
+            };
+            (k, false, 1u8 << size_bits)
+        }
+        // LDXP/LDAXP/STXP/STLXP: só elementos de 32 ou 64 bits
+        (false, true) if size_bits >= 2 => {
+            let k = if load {
+                ExclusiveKind::LoadExclusive
+            } else {
+                ExclusiveKind::StoreExclusive
+            };
+            (k, true, 1u8 << size_bits)
+        }
+        // LDAR/STLR (o0 = 1). Com o0 = 0 são LDLAR/STLLR (ARMv8.1).
+        (true, false) if o0 => {
+            let k = if load {
+                ExclusiveKind::LoadAcquire
+            } else {
+                ExclusiveKind::StoreRelease
+            };
+            (k, false, 1u8 << size_bits)
+        }
+        // CAS/CASP e o resto são ARMv8.1+, que o Cortex-A57 não tem.
+        _ => return None,
+    };
+    Some(Instr::Exclusive {
+        kind,
+        pair,
+        size,
+        rs: reg(insn, 16),
+        rt: reg(insn, 0),
+        rt2: reg(insn, 10),
+        rn: reg(insn, 5),
     })
 }
 
