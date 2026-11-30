@@ -16,6 +16,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Executa um homebrew .nro sobre o kernel HLE e mostra o que ele imprimir
+    /// (svcOutputDebugString).
+    RunNro {
+        file: PathBuf,
+        /// Limite de instruções antes de parar.
+        #[arg(long, default_value_t = 500_000_000)]
+        max_steps: u64,
+        /// Mostra também os eventos do kernel.
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Executa um binário AArch64 "cru" (flat) usando syscalls fake no estilo Linux.
     ///
     /// Só para testar a CPU: x8 = número da syscall, `64` = write(fd, buf, len),
@@ -47,6 +58,27 @@ fn parse_u64(s: &str) -> Result<u64, String> {
 
 fn main() -> Result<ExitCode> {
     match Cli::parse().cmd {
+        Cmd::RunNro {
+            file,
+            max_steps,
+            verbose,
+        } => {
+            let bytes =
+                std::fs::read(&file).with_context(|| format!("lendo {}", file.display()))?;
+            let mut p = emu_kernel::Process::from_nro(&bytes)?;
+            let stop = p.run(max_steps);
+            print!("{}", p.output);
+            if verbose {
+                for l in &p.log {
+                    eprintln!("[kernel] {l}");
+                }
+            }
+            eprintln!("[switch-emu] {stop} após {} instruções", p.cpu.ticks);
+            Ok(match stop {
+                emu_kernel::Stop::Exited | emu_kernel::Stop::Returned { .. } => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            })
+        }
         Cmd::RunBin {
             file,
             base,

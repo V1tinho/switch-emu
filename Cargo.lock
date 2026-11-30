@@ -720,6 +720,7 @@ dependencies = [
  "anyhow",
  "clap",
  "emu-cpu",
+ "emu-kernel",
 ]
 
 [[package]]
