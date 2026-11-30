@@ -70,3 +70,12 @@ fn call_and_return() {
     assert_eq!(cpu.x(0), 111);
     assert_eq!(cpu.x(30), BASE + 8);
 }
+
+#[test]
+fn svc_traps_with_pc_advanced() {
+    use emu_cpu::Step;
+    // svc #0x27
+    let (mut cpu, mut mem) = setup(&[0xD400_04E1]);
+    assert_eq!(cpu.step(&mut mem), Ok(Step::Svc(0x27)));
+    assert_eq!(cpu.pc, BASE + 4);
+}

@@ -37,6 +37,8 @@ pub enum Instr {
     B { link: bool, offset: i64 },
     /// BR / BLR / RET: desvio para o endereço em Xn.
     BranchReg { kind: BranchRegKind, rn: u8 },
+    /// SVC #imm16: chamada ao supervisor (o kernel HLE trata).
+    Svc { imm: u16 },
     /// LDR/STR (e as variantes B/H) de registrador inteiro.
     /// `size` em bytes (1, 2, 4, 8). Loads estendem com zeros. Rt=31 é ZR.
     LoadStore {
@@ -147,6 +149,17 @@ pub static TABLE: &[Entry] = &[
         pattern: 0xD65F_0000,
         name: "RET",
         decode: dec_branch_reg,
+    },
+    // C4.1.90 Exception generation: 11010100 000 imm16 000 01
+    Entry {
+        mask: 0xFFE0_001F,
+        pattern: 0xD400_0001,
+        name: "SVC",
+        decode: |insn| {
+            Some(Instr::Svc {
+                imm: bits(insn, 5, 16) as u16,
+            })
+        },
     },
     // C4.1.94 Load/store register (unsigned immediate): size 111 0 01 opc imm12 Rn Rt
     // (V=0, opc=00 STR / 01 LDR; LDRS* e PRFM ainda não)
@@ -604,6 +617,15 @@ mod tests {
         assert_eq!(decode(0x3DC0_0020), None);
         // ldrsw x0, [x1] (opc=10) ainda não
         assert_eq!(decode(0xB980_0020), None);
+    }
+
+    #[test]
+    fn svc() {
+        assert_eq!(decode(0xD400_0001), Some(Instr::Svc { imm: 0 }));
+        // svc #0x27 (svcOutputDebugString no Horizon)
+        assert_eq!(decode(0xD400_04E1), Some(Instr::Svc { imm: 0x27 }));
+        // hvc #0 não é SVC
+        assert_eq!(decode(0xD400_0002), None);
     }
 
     #[test]

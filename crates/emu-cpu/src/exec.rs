@@ -11,6 +11,10 @@ use crate::state::Cpu;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Continue,
+    /// A instrução foi um `SVC #imm`. O PC já aponta para a instrução
+    /// seguinte (o "preferred return address" do ARM ARM), então o kernel
+    /// só precisa tratar a chamada e continuar a executar.
+    Svc(u16),
 }
 
 /// Exceções síncronas que o "kernel" (ou o chamador) precisa tratar.
@@ -75,6 +79,11 @@ impl Cpu {
                 let b = shift(self.x(rm), ty, amount as u32, sf);
                 let res = self.add_sub(sf, sub, set_flags, a, b);
                 self.set_x(rd, res);
+            }
+
+            Instr::Svc { imm } => {
+                self.pc = next_pc;
+                return Ok(Step::Svc(imm));
             }
 
             Instr::B { link, offset } => {
