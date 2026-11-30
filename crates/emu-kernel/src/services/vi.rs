@@ -214,10 +214,11 @@ impl<'a> ParcelReader<'a> {
         self.i32()?;
         let len = self.i32()? as usize;
         let raw = self.read((len + 1) * 2)?;
-        Ok(raw
-            .chunks_exact(2)
+        let (units, _) = raw.as_chunks::<2>();
+        Ok(units
+            .iter()
             .take(len)
-            .map(|c| char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32).unwrap_or('?'))
+            .map(|&c| char::from_u32(u16::from_le_bytes(c) as u32).unwrap_or('?'))
             .collect())
     }
 
