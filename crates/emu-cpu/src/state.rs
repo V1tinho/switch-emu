@@ -19,6 +19,38 @@ impl Nzcv {
     }
 }
 
+impl Nzcv {
+    /// Monta a partir do campo de 4 bits `nzcv` (N no bit 3) usado por CCMP/CCMN.
+    pub fn from_nibble(b: u8) -> Self {
+        Self {
+            n: b & 8 != 0,
+            z: b & 4 != 0,
+            c: b & 2 != 0,
+            v: b & 1 != 0,
+        }
+    }
+
+    /// `ConditionHolds(cond)` do ARM ARM. `cond` são os 4 bits da instrução.
+    pub fn condition_holds(self, cond: u8) -> bool {
+        let base = match cond >> 1 {
+            0 => self.z,                      // EQ / NE
+            1 => self.c,                      // CS / CC
+            2 => self.n,                      // MI / PL
+            3 => self.v,                      // VS / VC
+            4 => self.c && !self.z,           // HI / LS
+            5 => self.n == self.v,            // GE / LT
+            6 => self.n == self.v && !self.z, // GT / LE
+            _ => true,                        // AL (e NV, que também é "sempre")
+        };
+        // O bit 0 inverte a condição, exceto para 1111 (NV), que é sempre verdadeiro.
+        if cond & 1 == 1 && cond != 0b1111 {
+            !base
+        } else {
+            base
+        }
+    }
+}
+
 /// Registradores da CPU.
 ///
 /// O índice 31 nas instruções significa `XZR` ou `SP` conforme a instrução;
@@ -104,6 +136,26 @@ mod tests {
         cpu.set_x(30, 7);
         assert_eq!(cpu.x(30), 7);
         assert_eq!(cpu.x_or_sp(30), 7);
+    }
+
+    #[test]
+    fn conditions() {
+        let f = |nzcv: u8| Nzcv::from_nibble(nzcv);
+        // Z=1: EQ verdadeiro, NE falso
+        assert!(f(0b0100).condition_holds(0b0000));
+        assert!(!f(0b0100).condition_holds(0b0001));
+        // HI = C && !Z
+        assert!(f(0b0010).condition_holds(0b1000));
+        assert!(!f(0b0110).condition_holds(0b1000));
+        // LT = N != V
+        assert!(f(0b1000).condition_holds(0b1011));
+        assert!(!f(0b1001).condition_holds(0b1011));
+        // GT = !Z && N == V
+        assert!(f(0b1001).condition_holds(0b1100));
+        assert!(!f(0b0100).condition_holds(0b1100));
+        // AL e NV sempre verdadeiros
+        assert!(f(0).condition_holds(0b1110));
+        assert!(f(0).condition_holds(0b1111));
     }
 
     #[test]

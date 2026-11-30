@@ -101,6 +101,44 @@ pub enum Instr {
         rn: u8,
         rm: u8,
     },
+    /// B.cond: desvio relativo (±1 MiB) se a condição vale.
+    CondBranch { cond: u8, offset: i64 },
+    /// CBZ/CBNZ: desvia se Rt (32 ou 64 bits) é zero / não zero.
+    CompareBranch {
+        sf: bool,
+        nonzero: bool,
+        rt: u8,
+        offset: i64,
+    },
+    /// TBZ/TBNZ: desvia se o bit `bit` de Rt é zero / um (±32 KiB).
+    TestBranch {
+        bit: u8,
+        nonzero: bool,
+        rt: u8,
+        offset: i64,
+    },
+    /// CSEL/CSINC/CSINV/CSNEG: `Rd = cond ? Rn : f(Rm)`.
+    /// CSET, CSETM, CINC, CNEG etc. são aliases.
+    CondSelect {
+        sf: bool,
+        cond: u8,
+        invert: bool,
+        increment: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    /// CCMP/CCMN: se a condição vale, compara (flags de Rn - op / Rn + op);
+    /// senão, NZCV = `nzcv`. `op` é Rm ou um imediato de 5 bits.
+    CondCompare {
+        sf: bool,
+        sub: bool,
+        cond: u8,
+        rn: u8,
+        rm_or_imm: u8,
+        is_imm: bool,
+        nzcv: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +382,80 @@ pub static TABLE: &[Entry] = &[
                 rd: reg(insn, 0),
                 rn: reg(insn, 5),
                 rm: reg(insn, 16),
+            })
+        },
+    },
+    // C4.1.89 Conditional branch (immediate): 0101010 0 imm19 0 cond
+    Entry {
+        mask: 0xFF00_0010,
+        pattern: 0x5400_0000,
+        name: "B.cond",
+        decode: |insn| {
+            Some(Instr::CondBranch {
+                cond: bits(insn, 0, 4) as u8,
+                offset: sign_extend(bits(insn, 5, 19), 19) * 4,
+            })
+        },
+    },
+    // C4.1.89 Compare and branch: sf 011010 op imm19 Rt
+    Entry {
+        mask: 0x7E00_0000,
+        pattern: 0x3400_0000,
+        name: "CBZ/CBNZ",
+        decode: |insn| {
+            Some(Instr::CompareBranch {
+                sf: bit(insn, 31),
+                nonzero: bit(insn, 24),
+                rt: reg(insn, 0),
+                offset: sign_extend(bits(insn, 5, 19), 19) * 4,
+            })
+        },
+    },
+    // C4.1.89 Test and branch: b5 011011 op b40 imm14 Rt
+    Entry {
+        mask: 0x7E00_0000,
+        pattern: 0x3600_0000,
+        name: "TBZ/TBNZ",
+        decode: |insn| {
+            Some(Instr::TestBranch {
+                bit: ((bits(insn, 31, 1) << 5) | bits(insn, 19, 5)) as u8,
+                nonzero: bit(insn, 24),
+                rt: reg(insn, 0),
+                offset: sign_extend(bits(insn, 5, 14), 14) * 4,
+            })
+        },
+    },
+    // C4.1.95 Conditional select: sf op 0 11010100 Rm cond 0 o2 Rn Rd
+    Entry {
+        mask: 0x3FE0_0800,
+        pattern: 0x1A80_0000,
+        name: "CSEL/CSINC/CSINV/CSNEG",
+        decode: |insn| {
+            Some(Instr::CondSelect {
+                sf: bit(insn, 31),
+                cond: bits(insn, 12, 4) as u8,
+                invert: bit(insn, 30),
+                increment: bit(insn, 10),
+                rd: reg(insn, 0),
+                rn: reg(insn, 5),
+                rm: reg(insn, 16),
+            })
+        },
+    },
+    // C4.1.95 Conditional compare: sf op 1 11010010 Rm|imm5 cond i 0 Rn 0 nzcv
+    Entry {
+        mask: 0x3FE0_0410,
+        pattern: 0x3A40_0000,
+        name: "CCMP/CCMN",
+        decode: |insn| {
+            Some(Instr::CondCompare {
+                sf: bit(insn, 31),
+                sub: bit(insn, 30),
+                cond: bits(insn, 12, 4) as u8,
+                rn: reg(insn, 5),
+                rm_or_imm: reg(insn, 16),
+                is_imm: bit(insn, 11),
+                nzcv: bits(insn, 0, 4) as u8,
             })
         },
     },

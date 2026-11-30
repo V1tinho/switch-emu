@@ -215,6 +215,81 @@ impl Cpu {
                 let amount = (self.x(rm) % if sf { 64 } else { 32 }) as u32;
                 self.set_x(rd, shift(self.x(rn), ty, amount, sf));
             }
+
+            Instr::CondBranch { cond, offset } => {
+                if self.nzcv.condition_holds(cond) {
+                    next_pc = self.pc.wrapping_add_signed(offset);
+                }
+            }
+
+            Instr::CompareBranch {
+                sf,
+                nonzero,
+                rt,
+                offset,
+            } => {
+                let is_zero = self.x(rt) & width_mask(sf) == 0;
+                if is_zero != nonzero {
+                    next_pc = self.pc.wrapping_add_signed(offset);
+                }
+            }
+
+            Instr::TestBranch {
+                bit,
+                nonzero,
+                rt,
+                offset,
+            } => {
+                let set = (self.x(rt) >> bit) & 1 != 0;
+                if set == nonzero {
+                    next_pc = self.pc.wrapping_add_signed(offset);
+                }
+            }
+
+            Instr::CondSelect {
+                sf,
+                cond,
+                invert,
+                increment,
+                rd,
+                rn,
+                rm,
+            } => {
+                let res = if self.nzcv.condition_holds(cond) {
+                    self.x(rn)
+                } else {
+                    let mut v = self.x(rm);
+                    if invert {
+                        v = !v;
+                    }
+                    if increment {
+                        v = v.wrapping_add(1);
+                    }
+                    v
+                };
+                self.set_x(rd, res & width_mask(sf));
+            }
+
+            Instr::CondCompare {
+                sf,
+                sub,
+                cond,
+                rn,
+                rm_or_imm,
+                is_imm,
+                nzcv,
+            } => {
+                if self.nzcv.condition_holds(cond) {
+                    let b = if is_imm {
+                        rm_or_imm as u64
+                    } else {
+                        self.x(rm_or_imm)
+                    };
+                    self.add_sub(sf, sub, true, self.x(rn), b);
+                } else {
+                    self.nzcv = Nzcv::from_nibble(nzcv);
+                }
+            }
         }
 
         self.pc = next_pc;
