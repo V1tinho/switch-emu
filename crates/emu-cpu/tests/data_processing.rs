@@ -157,3 +157,23 @@ fn fetch_outside_memory_is_fault() {
         Err(Exception::Memory { pc: 0x10, .. })
     ));
 }
+
+#[test]
+fn movn() {
+    // movn x0, #0  → -1
+    let (cpu, _) = run1(0x9280_0000, |_, _| {});
+    assert_eq!(cpu.x(0), u64::MAX);
+    // movn w1, #1, lsl #16 → !(0x10000) em 32 bits, alto zerado
+    let (cpu, _) = run1(0x12A0_0021, |c, _| c.regs[1] = u64::MAX);
+    assert_eq!(cpu.x(1), 0xFFFE_FFFF);
+}
+
+#[test]
+fn movk_keeps_other_bits() {
+    // movk x2, #0xbeef, lsl #48
+    let (cpu, _) = run1(0xF2F7_DDE2, |c, _| c.regs[2] = 0x1111_2222_3333_4444);
+    assert_eq!(cpu.x(2), 0xBEEF_2222_3333_4444);
+    // movk w3, #0x1234: alto de X3 zerado (escrita em W)
+    let (cpu, _) = run1(0x7282_4683, |c, _| c.regs[3] = 0xFFFF_FFFF_AAAA_BBBB);
+    assert_eq!(cpu.x(3), 0xAAAA_1234);
+}

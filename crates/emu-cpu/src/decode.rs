@@ -11,8 +11,14 @@ use crate::alu::ShiftType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instr {
-    /// MOVZ: `Rd = imm16 << (hw*16)`.
-    Movz { sf: bool, rd: u8, imm: u64 },
+    /// MOVN/MOVZ/MOVK: imm16 posicionado em `shift` (0, 16, 32 ou 48).
+    MoveWide {
+        sf: bool,
+        kind: MoveWideKind,
+        rd: u8,
+        imm16: u16,
+        shift: u8,
+    },
     /// ADD/ADDS/SUB/SUBS (imediato). Rd (sem flags) e Rn usam SP para 31.
     AddSubImm {
         sf: bool,
@@ -47,6 +53,16 @@ pub enum Instr {
         rt: u8,
         addr: AddrMode,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveWideKind {
+    /// `Rd = !(imm16 << shift)`
+    Movn,
+    /// `Rd = imm16 << shift`
+    Movz,
+    /// Substitui só os 16 bits em `shift`, mantém o resto de Rd.
+    Movk,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,12 +113,13 @@ fn reg(insn: u32, lo: u32) -> u8 {
 }
 
 pub static TABLE: &[Entry] = &[
-    // C4.1.92 Move wide (immediate): sf opc=10 100101 hw imm16 Rd
+    // C4.1.92 Move wide (immediate): sf opc 100101 hw imm16 Rd
+    // opc: 00 MOVN, 01 não alocado, 10 MOVZ, 11 MOVK
     Entry {
-        mask: 0x7F80_0000,
-        pattern: 0x5280_0000,
-        name: "MOVZ",
-        decode: dec_movz,
+        mask: 0x1F80_0000,
+        pattern: 0x1280_0000,
+        name: "MOVN/MOVZ/MOVK",
+        decode: dec_move_wide,
     },
     // C4.1.92 Add/subtract (immediate): sf op S 100010 sh imm12 Rn Rd
     Entry {
@@ -210,17 +227,24 @@ pub static TABLE: &[Entry] = &[
     },
 ];
 
-fn dec_movz(insn: u32) -> Option<Instr> {
+fn dec_move_wide(insn: u32) -> Option<Instr> {
     let sf = bit(insn, 31);
     let hw = bits(insn, 21, 2);
     if !sf && hw >= 2 {
         return None; // reservado em 32 bits
     }
-    let imm = (bits(insn, 5, 16) as u64) << (hw * 16);
-    Some(Instr::Movz {
+    let kind = match bits(insn, 29, 2) {
+        0b00 => MoveWideKind::Movn,
+        0b10 => MoveWideKind::Movz,
+        0b11 => MoveWideKind::Movk,
+        _ => return None,
+    };
+    Some(Instr::MoveWide {
         sf,
+        kind,
         rd: reg(insn, 0),
-        imm,
+        imm16: bits(insn, 5, 16) as u16,
+        shift: (hw * 16) as u8,
     })
 }
 
@@ -367,36 +391,31 @@ mod tests {
     }
 
     #[test]
-    fn movz() {
+    fn move_wide() {
+        use MoveWideKind::*;
+        let mw = |sf, kind, rd, imm16, shift| {
+            Some(Instr::MoveWide {
+                sf,
+                kind,
+                rd,
+                imm16,
+                shift,
+            })
+        };
         // movz x0, #0x1234
-        assert_eq!(
-            decode(0xD282_4680),
-            Some(Instr::Movz {
-                sf: true,
-                rd: 0,
-                imm: 0x1234
-            })
-        );
+        assert_eq!(decode(0xD282_4680), mw(true, Movz, 0, 0x1234, 0));
         // movz x1, #0xbeef, lsl #16
-        assert_eq!(
-            decode(0xD2B7_DDE1),
-            Some(Instr::Movz {
-                sf: true,
-                rd: 1,
-                imm: 0xBEEF_0000
-            })
-        );
+        assert_eq!(decode(0xD2B7_DDE1), mw(true, Movz, 1, 0xBEEF, 16));
         // movz w2, #7, lsl #16
-        assert_eq!(
-            decode(0x52A0_00E2),
-            Some(Instr::Movz {
-                sf: false,
-                rd: 2,
-                imm: 0x7_0000
-            })
-        );
+        assert_eq!(decode(0x52A0_00E2), mw(false, Movz, 2, 7, 16));
+        // movn x0, #0
+        assert_eq!(decode(0x9280_0000), mw(true, Movn, 0, 0, 0));
+        // movk x2, #0xbeef, lsl #48
+        assert_eq!(decode(0xF2F7_DDE2), mw(true, Movk, 2, 0xBEEF, 48));
         // movz w0, #1, lsl #32 é reservado (hw=2 com sf=0)
         assert_eq!(decode(0x52C0_0020), None);
+        // opc=01 não alocado
+        assert_eq!(decode(0xB280_0000), None);
     }
 
     #[test]

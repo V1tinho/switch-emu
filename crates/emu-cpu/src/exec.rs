@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::alu::{add_with_carry, shift, width_mask};
 use crate::bus::{Bus, MemFault};
-use crate::decode::{AddrMode, BranchRegKind, Instr, decode};
+use crate::decode::{AddrMode, BranchRegKind, Instr, MoveWideKind, decode};
 use crate::state::Cpu;
 
 /// O que aconteceu depois de um passo bem-sucedido.
@@ -44,8 +44,20 @@ impl Cpu {
         let mut next_pc = self.pc.wrapping_add(4);
 
         match instr {
-            Instr::Movz { sf, rd, imm } => {
-                self.set_x(rd, imm & width_mask(sf));
+            Instr::MoveWide {
+                sf,
+                kind,
+                rd,
+                imm16,
+                shift,
+            } => {
+                let imm = (imm16 as u64) << shift;
+                let res = match kind {
+                    MoveWideKind::Movz => imm,
+                    MoveWideKind::Movn => !imm,
+                    MoveWideKind::Movk => (self.x(rd) & !(0xFFFF << shift)) | imm,
+                };
+                self.set_x(rd, res & width_mask(sf));
             }
 
             Instr::AddSubImm {
