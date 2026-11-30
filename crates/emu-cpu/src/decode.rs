@@ -1,0 +1,293 @@
+//! Decoder AArch64 baseado em tabela de máscara/padrão.
+//!
+//! Cada entrada diz: "se `insn & mask == pattern`, esta é a classe X". A
+//! função da entrada extrai os campos e pode rejeitar codificações
+//! reservadas (retornando `None`). O decoder só identifica a instrução;
+//! a execução fica em `exec.rs`. Separar os dois deixa testar cada um à parte.
+//!
+//! Os padrões vêm do ARM ARM (DDI 0487), capítulo C4 "A64 Instruction Set Encoding".
+
+use crate::alu::ShiftType;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instr {
+    /// MOVZ: `Rd = imm16 << (hw*16)`.
+    Movz { sf: bool, rd: u8, imm: u64 },
+    /// ADD/ADDS/SUB/SUBS (imediato). Rd (sem flags) e Rn usam SP para 31.
+    AddSubImm {
+        sf: bool,
+        sub: bool,
+        set_flags: bool,
+        rd: u8,
+        rn: u8,
+        imm: u64,
+    },
+    /// ADD/ADDS/SUB/SUBS (registrador com shift). Registrador 31 = ZR.
+    AddSubShifted {
+        sf: bool,
+        sub: bool,
+        set_flags: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
+}
+
+/// Uma entrada da tabela de decodificação.
+pub struct Entry {
+    pub mask: u32,
+    pub pattern: u32,
+    pub name: &'static str,
+    pub decode: fn(u32) -> Option<Instr>,
+}
+
+/// Extrai `len` bits a partir de `lo`.
+#[inline]
+fn bits(insn: u32, lo: u32, len: u32) -> u32 {
+    (insn >> lo) & ((1 << len) - 1)
+}
+
+#[inline]
+fn bit(insn: u32, n: u32) -> bool {
+    (insn >> n) & 1 != 0
+}
+
+#[inline]
+fn reg(insn: u32, lo: u32) -> u8 {
+    bits(insn, lo, 5) as u8
+}
+
+pub static TABLE: &[Entry] = &[
+    // C4.1.92 Move wide (immediate): sf opc=10 100101 hw imm16 Rd
+    Entry {
+        mask: 0x7F80_0000,
+        pattern: 0x5280_0000,
+        name: "MOVZ",
+        decode: dec_movz,
+    },
+    // C4.1.92 Add/subtract (immediate): sf op S 100010 sh imm12 Rn Rd
+    Entry {
+        mask: 0x1F80_0000,
+        pattern: 0x1100_0000,
+        name: "ADD/SUB (imm)",
+        decode: dec_addsub_imm,
+    },
+    // C4.1.95 Add/subtract (shifted register): sf op S 01011 shift 0 Rm imm6 Rn Rd
+    Entry {
+        mask: 0x1F20_0000,
+        pattern: 0x0B00_0000,
+        name: "ADD/SUB (shifted reg)",
+        decode: dec_addsub_shifted,
+    },
+];
+
+fn dec_movz(insn: u32) -> Option<Instr> {
+    let sf = bit(insn, 31);
+    let hw = bits(insn, 21, 2);
+    if !sf && hw >= 2 {
+        return None; // reservado em 32 bits
+    }
+    let imm = (bits(insn, 5, 16) as u64) << (hw * 16);
+    Some(Instr::Movz {
+        sf,
+        rd: reg(insn, 0),
+        imm,
+    })
+}
+
+fn dec_addsub_imm(insn: u32) -> Option<Instr> {
+    let sh = bit(insn, 22);
+    let imm = (bits(insn, 10, 12) as u64) << if sh { 12 } else { 0 };
+    Some(Instr::AddSubImm {
+        sf: bit(insn, 31),
+        sub: bit(insn, 30),
+        set_flags: bit(insn, 29),
+        rd: reg(insn, 0),
+        rn: reg(insn, 5),
+        imm,
+    })
+}
+
+fn dec_addsub_shifted(insn: u32) -> Option<Instr> {
+    let sf = bit(insn, 31);
+    let shift = ShiftType::from_bits(bits(insn, 22, 2));
+    let amount = bits(insn, 10, 6);
+    if shift == ShiftType::Ror || (!sf && amount >= 32) {
+        return None; // reservado
+    }
+    Some(Instr::AddSubShifted {
+        sf,
+        sub: bit(insn, 30),
+        set_flags: bit(insn, 29),
+        rd: reg(insn, 0),
+        rn: reg(insn, 5),
+        rm: reg(insn, 16),
+        shift,
+        amount: amount as u8,
+    })
+}
+
+/// Procura a primeira entrada que casa com `insn`.
+pub fn lookup(insn: u32) -> Option<&'static Entry> {
+    TABLE.iter().find(|e| insn & e.mask == e.pattern)
+}
+
+/// Decodifica uma instrução. `None` = não alocada, reservada ou ainda não implementada.
+pub fn decode(insn: u32) -> Option<Instr> {
+    lookup(insn).and_then(|e| (e.decode)(insn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Codificações de referência geradas com `llvm-mc -triple=aarch64 -show-encoding`.
+
+    #[test]
+    fn table_has_no_overlaps() {
+        // Duas entradas se sobrepõem se existe uma instrução que casa com ambas:
+        // isto é, os padrões concordam nos bits que as duas máscaras fixam.
+        for (i, a) in TABLE.iter().enumerate() {
+            assert_eq!(a.pattern & !a.mask, 0, "{}: padrão fora da máscara", a.name);
+            for b in &TABLE[i + 1..] {
+                let common = a.mask & b.mask;
+                assert_ne!(
+                    a.pattern & common,
+                    b.pattern & common,
+                    "{} e {} se sobrepõem",
+                    a.name,
+                    b.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn movz() {
+        // movz x0, #0x1234
+        assert_eq!(
+            decode(0xD282_4680),
+            Some(Instr::Movz {
+                sf: true,
+                rd: 0,
+                imm: 0x1234
+            })
+        );
+        // movz x1, #0xbeef, lsl #16
+        assert_eq!(
+            decode(0xD2B7_DDE1),
+            Some(Instr::Movz {
+                sf: true,
+                rd: 1,
+                imm: 0xBEEF_0000
+            })
+        );
+        // movz w2, #7, lsl #16
+        assert_eq!(
+            decode(0x52A0_00E2),
+            Some(Instr::Movz {
+                sf: false,
+                rd: 2,
+                imm: 0x7_0000
+            })
+        );
+        // movz w0, #1, lsl #32 é reservado (hw=2 com sf=0)
+        assert_eq!(decode(0x52C0_0020), None);
+    }
+
+    #[test]
+    fn add_sub_imm() {
+        // add x0, x1, #1, lsl #12
+        assert_eq!(
+            decode(0x9140_0420),
+            Some(Instr::AddSubImm {
+                sf: true,
+                sub: false,
+                set_flags: false,
+                rd: 0,
+                rn: 1,
+                imm: 0x1000
+            })
+        );
+        // sub sp, sp, #32
+        assert_eq!(
+            decode(0xD100_83FF),
+            Some(Instr::AddSubImm {
+                sf: true,
+                sub: true,
+                set_flags: false,
+                rd: 31,
+                rn: 31,
+                imm: 32
+            })
+        );
+        // sub w3, w4, #1
+        assert_eq!(
+            decode(0x5100_0483),
+            Some(Instr::AddSubImm {
+                sf: false,
+                sub: true,
+                set_flags: false,
+                rd: 3,
+                rn: 4,
+                imm: 1
+            })
+        );
+        // subs x0, x1, #5
+        assert_eq!(
+            decode(0xF100_1420),
+            Some(Instr::AddSubImm {
+                sf: true,
+                sub: true,
+                set_flags: true,
+                rd: 0,
+                rn: 1,
+                imm: 5
+            })
+        );
+    }
+
+    #[test]
+    fn add_sub_shifted() {
+        // sub w5, w6, w7, asr #31
+        assert_eq!(
+            decode(0x4B87_7CC5),
+            Some(Instr::AddSubShifted {
+                sf: false,
+                sub: true,
+                set_flags: false,
+                rd: 5,
+                rn: 6,
+                rm: 7,
+                shift: ShiftType::Asr,
+                amount: 31
+            })
+        );
+        // cmp x1, x2 (= subs xzr, x1, x2)
+        assert_eq!(
+            decode(0xEB02_003F),
+            Some(Instr::AddSubShifted {
+                sf: true,
+                sub: true,
+                set_flags: true,
+                rd: 31,
+                rn: 1,
+                rm: 2,
+                shift: ShiftType::Lsl,
+                amount: 0
+            })
+        );
+        // shift=ROR é reservado
+        assert_eq!(decode(0x8BC2_0020), None);
+        // imm6 >= 32 com sf=0 é reservado: add w0, w1, w2, lsl #32
+        assert_eq!(decode(0x0B02_8020), None);
+    }
+
+    #[test]
+    fn unknown_is_none() {
+        assert_eq!(decode(0x0000_0000), None); // UDF #0
+        assert_eq!(decode(0xFFFF_FFFF), None);
+    }
+}
