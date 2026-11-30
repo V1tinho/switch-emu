@@ -320,6 +320,15 @@ impl Cpu {
                     self.nzcv = Nzcv::from_nibble(nzcv);
                 }
             }
+
+            Instr::Adr { page, rd, imm } => {
+                let res = if page {
+                    (self.pc & !0xFFF).wrapping_add_signed(imm << 12)
+                } else {
+                    self.pc.wrapping_add_signed(imm)
+                };
+                self.set_x(rd, res);
+            }
         }
 
         self.pc = next_pc;

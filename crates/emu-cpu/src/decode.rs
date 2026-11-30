@@ -151,6 +151,8 @@ pub enum Instr {
         is_imm: bool,
         nzcv: u8,
     },
+    /// ADR (`Rd = PC + imm`) / ADRP (`Rd = (PC & !0xFFF) + imm * 4096`).
+    Adr { page: bool, rd: u8, imm: i64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,6 +487,29 @@ pub static TABLE: &[Entry] = &[
                 nzcv: bits(insn, 0, 4) as u8,
             })
         },
+    },
+    // C4.1.92 PC-rel. addressing: op immlo 10000 immhi Rd
+    Entry {
+        mask: 0x1F00_0000,
+        pattern: 0x1000_0000,
+        name: "ADR/ADRP",
+        decode: |insn| {
+            let imm = sign_extend((bits(insn, 5, 19) << 2) | bits(insn, 29, 2), 21);
+            Some(Instr::Adr {
+                page: bit(insn, 31),
+                rd: reg(insn, 0),
+                imm,
+            })
+        },
+    },
+    // C4.1.90 Hints: 11010101 00000011 0010 CRm op2 11111
+    // NOP, YIELD, WFE, WFI, SEV... e também as dicas de PAC/BTI, que no
+    // ARMv8.0 (Cortex-A57) não fazem nada.
+    Entry {
+        mask: 0xFFFF_F01F,
+        pattern: 0xD503_201F,
+        name: "HINT (NOP)",
+        decode: |_| Some(Instr::Nop),
     },
 ];
 
